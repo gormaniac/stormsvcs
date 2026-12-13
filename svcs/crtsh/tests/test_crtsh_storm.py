@@ -166,6 +166,7 @@ class TestCrtshStormCert(s_tests.SynTest):
             assert fake.last("certs") == {
                 "lookups": {"serial": [b"\x5a\x0b\x1c\x2d\x3e\x4f"]},
                 "limit": 1,
+                "notimeout": False,
             }
 
             msgs = await core.stormlist("slib.crtsh.cert 999")
@@ -216,6 +217,51 @@ class TestCrtshStormCert(s_tests.SynTest):
             msgs = await core.stormlist("slib.crtsh.search --cn 'micro*' --valid")
             self.stormIsInWarn("canceling statement due to statement timeout", msgs)
             assert not await core.nodes("crypto:x509:cert")
+
+    async def test_limit_zero(self):
+        # --limit 0 (or a negative limit) means crtsh:limit.
+        async with crtshSvc(self, conf={"crtsh:limit": 7}) as (core, svc, fake):
+            for limit in (0, -1):
+                await core.nodes(f"slib.crtsh.cert 10 --limit {limit}")
+                assert fake.last("certs")["limit"] == 7
+                await core.nodes(f"slib.crtsh.search --dns vertex.link --limit {limit}")
+                assert fake.last("certsByIdentity")["limit"] >= 7
+                await core.nodes(f"slib.crtsh.ca --id 1 --limit {limit}")
+                assert fake.last("cas")["limit"] == 7
+
+    async def test_no_timeout(self):
+        # --no-timeout reaches every crt.sh query of the call, chains included, and only it.
+        async with crtshSvc(self) as (core, svc, fake):
+            await core.nodes("slib.crtsh.cert 10 --chain")
+            await core.nodes("slib.crtsh.search --dns vertex.link")
+            assert not any(kw.get("notimeout") for _, kw in fake.calls)
+
+            queries = (
+                ("slib.crtsh.cert 10 --chain --no-timeout", ("certs", "chain")),
+                ("slib.crtsh.search --dns vertex.link --no-timeout", ("certsByIdentity",)),
+                ("slib.crtsh.search --caid 1 --no-timeout", ("certsByIssuer",)),
+                ("slib.crtsh.pivot --by key --cert 10 --no-timeout", ("related",)),
+                ("slib.crtsh.pivot --by issued --cert 2 --no-timeout", ("certsByIssuer",)),
+                ("slib.crtsh.chain --cert 10 --no-timeout", ("chain",)),
+                ("slib.crtsh.ca --id 1 --issued --no-timeout", ("cas", "certsByIssuer")),
+            )
+            for query, meths in queries:
+                fake.calls.clear()
+                msgs = await core.stormlist(query)
+                self.stormHasNoWarnErr(msgs)
+                assert {m for m, _ in fake.calls} >= set(meths), query
+                assert all(kw["notimeout"] for _, kw in fake.calls), (query, fake.calls)
+
+            # Inbound nodes too.
+            fake.calls.clear()
+            await core.nodes("crypto:x509:cert | slib.crtsh.chain --no-timeout")
+            assert fake.calls and all(kw["notimeout"] for _, kw in fake.calls)
+
+            # And the Storm library.
+            fake.calls.clear()
+            q = "$crtsh = $lib.import(slib.crtsh.lib) for $n in $crtsh.lookup((10,), notimeout=(true)) { }"
+            await core.nodes(q)
+            assert fake.calls and all(kw["notimeout"] for _, kw in fake.calls)
 
 
 class TestCrtshStormSearch(s_tests.SynTest):
@@ -504,8 +550,11 @@ class TestCrtshStormAdmin(s_tests.SynTest):
             msgs = await core.stormlist("slib.crtsh.admin.sql 'SELECT 1' --limit 1")
             self.stormIsInPrint("1 rows (the limit of 1, there may be more)", msgs)
             assert fake.last("raw")["limit"] == 1
-            msgs = await core.stormlist("slib.crtsh.admin.sql 'SELECT 1' --limit 0")
-            self.stormIsInWarn("Invalid limit 0, it must be at least 1.", msgs)
+            # --limit 0 (or less) means crtsh:sql:limit.
+            for limit in (0, -5):
+                msgs = await core.stormlist(f"slib.crtsh.admin.sql 'SELECT 1' --limit {limit}")
+                self.stormHasNoWarnErr(msgs)
+                assert fake.last("raw")["limit"] == 1000
 
             msgs = await core.stormlist("slib.crtsh.admin.sql 'SELECT * FROM nope'")
             self.stormIsInWarn('slib.crtsh: Query failed: relation "nope" does not exist', msgs)

@@ -548,7 +548,12 @@ class CrtshDb:
         conn.terminate()
 
     async def _run(
-        self, conn: asyncpg.Connection, sql: str, args: tuple, raw: bool = False
+        self,
+        conn: asyncpg.Connection,
+        sql: str,
+        args: tuple,
+        raw: bool = False,
+        notimeout: bool = False,
     ) -> list[dict]:
         """Run one query in a single round trip, with no explicit transaction (see the class
         docstring), returning its rows as dicts.
@@ -556,6 +561,8 @@ class CrtshDb:
         The service's own queries run with ``_copy``, which sets their statement_timeout and
         read-only mode. If the server refuses those SETs (or this asyncpg can't run ``_copy``)
         they're run as a plain query from then on, under the server's statement_timeout.
+        ``notimeout`` (see ``fetch``) drops the client side timeout and, with ``_copy``, sets
+        ``statement_timeout = 0``; without ``_copy`` the server's own timeout still applies.
 
         ``raw`` queries (``RAW_SQL``, see ``raw``) keep their parameters, so they're a plain
         extended protocol query, under the server's statement_timeout. If one fails, the
@@ -578,7 +585,7 @@ class CrtshDb:
             self._useCopy = False
         if self._useCopy:
             try:
-                return await self._copy(conn, sql, args)
+                return await self._copy(conn, sql, args, notimeout=notimeout)
             except (
                 asyncpg.exceptions.InsufficientPrivilegeError,
                 asyncpg.exceptions.CantChangeRuntimeParamError,
@@ -590,21 +597,26 @@ class CrtshDb:
                     "Unable to set the crt.sh statement_timeout, using the server's: %s", err
                 )
                 self._useCopy = False
-        rows = await conn.fetch(sql, *args, timeout=self.timeout)
+        rows = await conn.fetch(sql, *args, timeout=None if notimeout else self.timeout)
         return [dict(row) for row in rows]
 
-    def _copyStmt(self, sql: str, args: tuple) -> str:
-        """The simple-query message ``_copy`` sends for one of the service's own queries."""
+    def _copyStmt(self, sql: str, args: tuple, notimeout: bool = False) -> str:
+        """The simple-query message ``_copy`` sends for one of the service's own queries.
 
+        ``notimeout`` sets ``statement_timeout = 0``, no limit."""
+
+        millis = 0 if notimeout else int(self.statement_timeout * 1000)
         return (
-            f"SET statement_timeout = {int(self.statement_timeout * 1000)}; "
+            f"SET statement_timeout = {millis}; "
             "SET LOCAL bytea_output = hex; SET TRANSACTION READ ONLY; "
             "COPY (SELECT row_to_json(crtsh_r)::text FROM (\n"
             f"{_inline(sql, args)}\n) crtsh_r) TO STDOUT (FORMAT binary); "
             "RESET statement_timeout"
         )
 
-    async def _copy(self, conn: asyncpg.Connection, sql: str, args: tuple) -> list[dict]:
+    async def _copy(
+        self, conn: asyncpg.Connection, sql: str, args: tuple, notimeout: bool = False
+    ) -> list[dict]:
         """Run one of the service's own queries with its own statement_timeout, read-only.
 
         asyncpg's ``fetch`` uses the extended protocol, one statement per message, and its
@@ -624,7 +636,8 @@ class CrtshDb:
         async def sink(data):
             buf.extend(data)
 
-        await conn._protocol.copy_out(self._copyStmt(sql, args), sink, self.timeout)
+        timeout = None if notimeout else self.timeout
+        await conn._protocol.copy_out(self._copyStmt(sql, args, notimeout), sink, timeout)
         return _copyRows(bytes(buf))
 
     async def _unlockAll(self, conn: asyncpg.Connection) -> None:
@@ -688,9 +701,17 @@ class CrtshDb:
         async with self._lock:
             await self._drop()
 
-    async def fetch(self, sql: str, *args, raw: bool = False) -> list[dict]:
+    async def fetch(
+        self, sql: str, *args, raw: bool = False, notimeout: bool = False
+    ) -> list[dict]:
         """Queue a query, run it (reconnecting and retrying when the connection drops), and
-        return its rows as dicts. ``raw`` is for ``raw``'s wrapped queries (see ``_run``)."""
+        return its rows as dicts. ``raw`` is for ``raw``'s wrapped queries (see ``_run``).
+
+        ``notimeout`` runs one of the service's own queries with no limit: ``statement_timeout
+        = 0`` (no limit in PostgreSQL) in its ``SET``, and no client side ``timeout``. The
+        ``RESET`` still follows it, so the server connection goes back to its own default.
+        Queries run one at a time (``_lock``), so it holds up every other query until it's done.
+        """
 
         loop = asyncio.get_running_loop()
         canceled = 0
@@ -700,7 +721,7 @@ class CrtshDb:
                 conn = await self._ensure()
                 self._lastUsed = started = loop.time()
                 try:
-                    return await self._run(conn, sql, args, raw=raw)
+                    return await self._run(conn, sql, args, raw=raw, notimeout=notimeout)
                 except asyncio.CancelledError:
                     # The caller went away mid-query, the connection is mid-query and can't be reused.
                     self._kill(conn)
@@ -717,7 +738,7 @@ class CrtshDb:
                     if canceled >= self.timeout_retries:
                         raise CrtshDbError(
                             f"crt.sh canceled the query (statement timeout) after {took:.0f}s, "
-                            f"try a narrower search: {err}"
+                            f"try a narrower search or --no-timeout: {err}"
                         ) from err
                     canceled += 1
                     delay = self.timeout_delay
@@ -735,7 +756,10 @@ class CrtshDb:
                 except TimeoutError as err:
                     # The connection is mid-query, it can't be reused.
                     await self._drop()
-                    raise CrtshDbError(f"crt.sh query timed out after {self.timeout}s.") from err
+                    raise CrtshDbError(
+                        f"crt.sh query timed out after {self.timeout}s, "
+                        "try a narrower search or --no-timeout."
+                    ) from err
                 except asyncpg.exceptions.SerializationError as err:
                     # The replica canceled the query to apply replication, just retry it.
                     retry = err
@@ -762,7 +786,9 @@ class CrtshDb:
 
     # ---- Certificates, each returned with its metadata (see _withMeta) ----
 
-    async def certs(self, lookups: dict[str, list], limit: int = 100) -> list[dict]:
+    async def certs(
+        self, lookups: dict[str, list], limit: int = 100, notimeout: bool = False
+    ) -> list[dict]:
         """Certificates matching any of ``lookups`` ({kind: [values]}, see ``LOOKUPS``)."""
 
         params = Params()
@@ -771,7 +797,7 @@ class CrtshDb:
             f"SELECT c.ID, c.ISSUER_CA_ID, c.CERTIFICATE FROM certificate c WHERE {cond} "
             f"LIMIT {params.add(limit)}"
         )
-        return await self.fetch(_withMeta(inner), *params.args)
+        return await self.fetch(_withMeta(inner), *params.args, notimeout=notimeout)
 
     async def certsByIdentity(
         self,
@@ -786,6 +812,7 @@ class CrtshDb:
         limit: int = 1000,
         expires_after: int | None = None,
         expires_before: int | None = None,
+        notimeout: bool = False,
     ) -> list[dict]:
         """Search certificate identities (subject attributes and SANs) like crt.sh does.
 
@@ -844,13 +871,15 @@ class CrtshDb:
             issuers.append(f"cand.ISSUER_CA_ID IN ({_issuerName(params, issuer)})")
 
         if not issuers and not group:
-            return await self.fetch(_withMeta(cand), *params.args)
+            return await self.fetch(_withMeta(cand), *params.args, notimeout=notimeout)
 
         # The candidates are materialized so the issuer filter isn't planned into their scan.
         filt = f" WHERE {' AND '.join(issuers)}" if issuers else ""
         inner = f"SELECT cand.ID, cand.ISSUER_CA_ID, cand.CERTIFICATE FROM cand{filt}{group}"
         return await self.fetch(
-            _withMeta(inner, ctes=f"cand AS MATERIALIZED ({cand})"), *params.args
+            _withMeta(inner, ctes=f"cand AS MATERIALIZED ({cand})"),
+            *params.args,
+            notimeout=notimeout,
         )
 
     async def certsByIssuer(
@@ -864,6 +893,7 @@ class CrtshDb:
         limit: int = 1000,
         expires_after: int | None = None,
         expires_before: int | None = None,
+        notimeout: bool = False,
     ) -> list[dict]:
         """The newest ``limit`` certificates issued by each CA.
 
@@ -901,10 +931,15 @@ class CrtshDb:
             f"WHERE {' AND '.join(clauses)} "
             f"ORDER BY x509_notBefore(c.CERTIFICATE) DESC LIMIT {params.add(limit)}) c"
         )
-        return await self.fetch(_withMeta(inner), *params.args)
+        return await self.fetch(_withMeta(inner), *params.args, notimeout=notimeout)
 
     async def related(
-        self, by: str, cert: dict[str, list], valid: bool = False, limit: int = 100
+        self,
+        by: str,
+        cert: dict[str, list],
+        valid: bool = False,
+        limit: int = 100,
+        notimeout: bool = False,
     ) -> list[dict]:
         """Certificates that share ``by`` (see ``RELATED``) with the certificate ``cert``
         ({kind: [values]}), excluding the certificate itself.
@@ -929,10 +964,10 @@ class CrtshDb:
             f"SELECT c.ID, c.ISSUER_CA_ID, c.CERTIFICATE FROM certificate c "
             f"WHERE {' AND '.join(clauses)} {order}LIMIT {params.add(limit)}"
         )
-        return await self.fetch(_withMeta(inner), *params.args)
+        return await self.fetch(_withMeta(inner), *params.args, notimeout=notimeout)
 
     async def chain(
-        self, cert: dict[str, list], maxdepth: int = 10, maxrows: int = 500
+        self, cert: dict[str, list], maxdepth: int = 10, maxrows: int = 500, notimeout: bool = False
     ) -> list[dict]:
         """Every certificate in the chains of ``cert`` ({kind: [values]}), in one recursive query.
 
@@ -961,7 +996,9 @@ class CrtshDb:
         )
         inner = f"SELECT ID, ISSUER_CA_ID, CERTIFICATE, CHILD_ID, DEPTH FROM chain LIMIT {params.add(maxrows)}"
         return await self.fetch(
-            _withMeta(inner, extra=("CHILD_ID", "DEPTH"), ctes=ctes), *params.args
+            _withMeta(inner, extra=("CHILD_ID", "DEPTH"), ctes=ctes),
+            *params.args,
+            notimeout=notimeout,
         )
 
     # ---- CAs ----
@@ -972,6 +1009,7 @@ class CrtshDb:
         name: str | None = None,
         certs: bool = False,
         limit: int = 100,
+        notimeout: bool = False,
     ) -> list[dict]:
         """CAs by ID or name (a substring of the CA's DN) and their certificates.
 
@@ -998,7 +1036,7 @@ class CrtshDb:
                 f"WITH {ctes} SELECT cas.ID AS ca_id, cas.NAME AS ca_name, cac.CERTIFICATE_ID AS id "
                 "FROM cas LEFT JOIN ca_certificate cac ON cac.CA_ID = cas.ID"
             )
-            return await self.fetch(sql, *params.args)
+            return await self.fetch(sql, *params.args, notimeout=notimeout)
 
         inner = (
             "SELECT c.ID, c.ISSUER_CA_ID, c.CERTIFICATE, cas.ID AS CA_ID, cas.NAME AS CA_NAME FROM cas "
@@ -1006,7 +1044,9 @@ class CrtshDb:
             "LEFT JOIN certificate c ON c.ID = cac.CERTIFICATE_ID"
         )
         return await self.fetch(
-            _withMeta(inner, extra=("CA_ID", "CA_NAME"), ctes=ctes), *params.args
+            _withMeta(inner, extra=("CA_ID", "CA_NAME"), ctes=ctes),
+            *params.args,
+            notimeout=notimeout,
         )
 
     # ---- Escape hatch ----

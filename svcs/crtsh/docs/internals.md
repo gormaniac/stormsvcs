@@ -73,8 +73,10 @@ Input handling (module-level helpers):
 - `isPrefix`, `normDomain`, `normIp`, `toInt`, `toCaids`, `toMillis`, and `toExpires` validate
   arguments from Storm and raise `CrtshDbError` with a user-facing message. `bool` is refused as
   an int.
-- `_limit(limit, conf)` returns the configured max for `None`, refuses values below 1, and
+- `_limit(limit, conf)` returns the configured max for `None`, `0`, or a negative limit, and
   otherwise returns `min(limit, max)`.
+- Every crt.sh method passes its `notimeout` down to the `CrtshDb` query method and
+  `CrtshDb.fetch`, which runs that query with `statement_timeout = 0` and no client timeout.
 
 Results:
 

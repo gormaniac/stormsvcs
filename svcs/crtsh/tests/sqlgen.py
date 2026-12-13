@@ -126,7 +126,7 @@ class Recorder(CrtshDb):
         self.queries: list[tuple[str, str]] = []
         self.title = ""
 
-    async def fetch(self, sql: str, *args) -> list[dict]:
+    async def fetch(self, sql: str, *args, notimeout: bool = False) -> list[dict]:
         sql = render(sql, args)
         if re.search(r"\bAS der\b", sql):
             sql = (

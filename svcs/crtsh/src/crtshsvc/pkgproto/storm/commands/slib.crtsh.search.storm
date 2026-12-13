@@ -22,6 +22,7 @@ init {
         "expires_before": $util.toTime($cmdopts.expires_before),
         "precerts": (not $cmdopts.no_precerts),
         "limit": $cmdopts.limit,
+        "notimeout": $cmdopts.no_timeout,
     })
 
     // Any search option means inbound nodes are ignored.

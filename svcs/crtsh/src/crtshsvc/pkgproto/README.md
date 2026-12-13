@@ -78,6 +78,12 @@ Queries run one at a time, so every query is bounded: by its `statement_timeout`
 stops waiting after `crtsh:timeout`. Setting both to `0` lets one slow query block every other
 call.
 
+Some useful crt.sh queries only finish with no timeout, so `slib.crtsh.cert`, `search`, `pivot`,
+`chain`, and `ca` take `--no-timeout` (`notimeout=True` over Telepath): that call's queries run
+with `SET statement_timeout = 0` (no limit, still `RESET` after) and no `crtsh:timeout`.
+**Queries run one at a time, so a `--no-timeout` call holds up every other slib.crtsh call, from
+every user, until it finishes.** Narrow the query first and use it only when that isn't enough.
+
 crt.sh's guest role is read-only and its database is a read-only replica, so dropping explicit
 `BEGIN READ ONLY` transactions doesn't allow writes there. The service's queries still run read-only
 (`SET TRANSACTION READ ONLY`), and admin.sql queries too (see below).
@@ -94,8 +100,8 @@ crt.sh's guest role is read-only and its database is a read-only replica, so dro
 | `crtsh:keepalive` | `10` | Seconds between keepalive pings while the connection is open and no query is running, until `crtsh:idle` closes it. More than `0`. |
 | `crtsh:idle` | `300` | Seconds without a query before the connection is closed. More than `0`. |
 | `crtsh:connect:timeout` | `300` | Seconds to keep retrying (with backoff) when crt.sh refuses a connection. |
-| `crtsh:limit` | `10000` | Max certificates any call returns, at least `1`. A call's limit below 1 is an error. |
-| `crtsh:sql:limit` | `1000` | Max rows `slib.crtsh.admin.sql` returns, at least `1`. |
+| `crtsh:limit` | `10000` | Max certificates any call returns, at least `1`. A call's `--limit 0` (or a negative limit) means this max. |
+| `crtsh:sql:limit` | `1000` | Max rows `slib.crtsh.admin.sql` returns, at least `1`. Its `--limit 0` (or less) means this max. |
 | `crtsh:candidates` | `10000` | Max full text search candidates a search filters, at least `1`. |
 
 The timeouts and retry counts can't be negative, and the service refuses to start with an option
@@ -146,7 +152,8 @@ Prefixes of common words are much heavier than exact words, and with `--valid` o
 recent certificates (the newest partitions) they may time out. Heavy searches can time out on
 crt.sh's cold cache and then finish when rerun, so a query crt.sh cancels for its statement
 timeout is retried once (`crtsh:timeout:retries`, logged as a warning). A search that still
-times out fails with the usual "crt.sh canceled the query (statement timeout)" error.
+times out fails with the usual "crt.sh canceled the query (statement timeout)" error; rerun it
+with `--no-timeout` (which holds up every other call while it runs) if it can't be narrowed.
 
 `--since`/`--until` bound when a certificate was issued (notBefore), `--expires-after`
 (inclusive) and `--expires-before` (exclusive) when it expires (notAfter). crt.sh partitions

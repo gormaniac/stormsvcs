@@ -23,8 +23,8 @@ function printPaths(chain) {
 }
 
 // Model the chain(s) of a certificate and emit every certificate in them.
-function chainNodes(valu, kind, print) {
-    $chain = $crtsh.chainOf($valu, $kind, $priv.tagPrefix())
+function chainNodes(valu, kind, print, notimeout) {
+    $chain = $crtsh.chainOf($valu, $kind, $priv.tagPrefix(), $notimeout)
     if ($chain = null) { return() }
     if $print { $printPaths($chain) }
     for ($sha, $n) in $chain.nodes { emit $n }
@@ -42,12 +42,12 @@ if ($key = null) {
 -$($key = null)
 
 ($kind, $valu) = $key
-divert (true) $util.nodes($chainNodes($valu, $kind, $cmdopts.print))
+divert (true) $util.nodes($chainNodes($valu, $kind, $cmdopts.print, $cmdopts.no_timeout))
 
 fini {
     if $explicit {
         for $valu in $cmdopts.cert {
-            for $n in $chainNodes($valu, (null), $cmdopts.print) { yield $n }
+            for $n in $chainNodes($valu, (null), $cmdopts.print, $cmdopts.no_timeout) { yield $n }
         }
     } elif (not $state.inbound) {
         $lib.warn("slib.crtsh.chain: Nothing to build the chain of, give --cert or inbound nodes.")

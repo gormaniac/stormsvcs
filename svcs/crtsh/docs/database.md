@@ -145,13 +145,20 @@ There are two timeouts:
   `fetch`. It covers a query the server never cancels. Keep it longer than the statement
   timeout.
 
+A call with `notimeout` (the commands' `--no-timeout`) passes `fetch(..., notimeout=True)`,
+which drops both for that query only: its message starts `SET statement_timeout = 0` (no limit
+in PostgreSQL), still followed by `RESET statement_timeout`, so nothing stays on the shared
+server connection, and `copy_out` gets no client-side timeout. The query holds the lock the
+whole time, so every other call waits for it. When the server refused the `SET`s and the
+queries run as plain `fetch`es, only the client-side timeout is dropped.
+
 `fetch()` handles each error of a query like this:
 
 | Error | What happens |
 | --- | --- |
-| `QueryCanceledError` (57014) whose message has "statement timeout" | Retried after 5s, up to `crtsh:timeout:retries` (1) times, logged as a warning (a heavy query can time out on crt.sh's cold cache and finish when rerun). Then `crt.sh canceled the query (statement timeout) after <n>s, try a narrower search: <error>`. |
+| `QueryCanceledError` (57014) whose message has "statement timeout" | Retried after 5s, up to `crtsh:timeout:retries` (1) times, logged as a warning (a heavy query can time out on crt.sh's cold cache and finish when rerun). Then `crt.sh canceled the query (statement timeout) after <n>s, try a narrower search or --no-timeout: <error>`. |
 | `QueryCanceledError` for another reason (ex. "canceling statement due to user request") | Not retried, raised as `crt.sh canceled the query after <n>s: <error>`. |
-| Client-side `TimeoutError` | The connection is mid-query, so it's dropped. Raised as `crt.sh query timed out after <crtsh:timeout>s.` |
+| Client-side `TimeoutError` | The connection is mid-query, so it's dropped. Raised as `crt.sh query timed out after <crtsh:timeout>s, try a narrower search or --no-timeout.` |
 | `SerializationError` (the replica canceled the query to apply replication) | Retried on the same connection. |
 | A connection error (`ConnectionDoesNotExistError`, `InterfaceError`, `ConnectionError`, `OSError`) or a message from the reconnect/backoff lists above | The connection is dropped and the query retried on a new one. |
 | Any other PostgreSQL error | Raised as `crt.sh query failed: <error>`, the connection is kept. |
@@ -166,7 +173,7 @@ retries, it keeps the lock, so the queued calls wait.
 :::{note}
 Because the queries run one at a time, the worst-case wait for a call is the time of every
 query queued ahead of it. Each one is bounded by the statement timeout (and its retry) and by
-`crtsh:timeout`.
+`crtsh:timeout`, except a `notimeout` query, which isn't bounded at all.
 :::
 
 ## The queries

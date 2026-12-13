@@ -24,14 +24,29 @@ Explicit values or inbound nodes
 Errors
 : A failed service call becomes a warning, not an exception: `slib.crtsh: <what> failed:
   <mesg>`, ex. `slib.crtsh: Lookup failed: crt.sh canceled the query (statement timeout) after
-  31s, try a narrower search: ...`. The command carries on with the next inbound node. Only bad
+  31s, try a narrower search or --no-timeout: ...`. The command carries on with the next inbound node. Only bad
   option combinations (`slib.crtsh.ca` without a name or `--id`, and `slib.crtsh.admin.tags
   --enable --disable`) raise `BadArg`.
 
 Order and limits
 : The service returns certificates newest first (by notBefore, then highest crt.sh ID).
-  Every `--limit` is capped by the service's `crtsh:limit` (10000 by default). A limit below 1
-  is an error.
+  Every `--limit` is capped by the service's `crtsh:limit` (10000 by default). `--limit 0`,
+  or any negative limit, means that max (`crtsh:limit`, or `crtsh:sql:limit` for
+  `slib.crtsh.admin.sql`), like `--limit 0` in the other services.
+
+`--no-timeout`
+: `slib.crtsh.cert`, `slib.crtsh.search`, `slib.crtsh.pivot`, `slib.crtsh.chain`, and
+  `slib.crtsh.ca` take `--no-timeout`, which runs that call's crt.sh queries (and, with
+  `--chain`, its chain queries) with no timeout at all: `SET statement_timeout = 0` (no limit in
+  PostgreSQL) instead of `crtsh:statement:timeout`, and no client-side `crtsh:timeout`. Some
+  useful crt.sh queries only finish this way, ex. a wide search or a prefix of a common word.
+
+  :::{warning}
+  The service runs its crt.sh queries **one at a time**, on its one connection. A
+  `--no-timeout` query holds up **every other** slib.crtsh call, from every user, until it
+  finishes, however long that takes. Narrow the query first (ex. `--expires-after` and
+  `--expires-before`, `--since`, `--issuer`), and use it only when that isn't enough.
+  :::
 
 `--chain`
 : Builds and models each yielded certificate's chain (as
@@ -54,7 +69,7 @@ What gets modeled
 Look up certificates by a unique identifier and model their complete details.
 
 ```text
-slib.crtsh.cert [<valus> ...] [--type <type>] [--limit <n>] [--chain] [--yield]
+slib.crtsh.cert [<valus> ...] [--type <type>] [--limit <n>] [--chain] [--yield] [--no-timeout]
 ```
 
 Requires `slib.crtsh.user`.
@@ -63,9 +78,10 @@ Requires `slib.crtsh.user`.
 | --- | --- | --- | --- |
 | `valus` | str, `*` | none | Identifiers to look up instead of the inbound nodes. |
 | `--type` | str | guessed | The identifier type: `id`, `sha256`, `sha1`, `serial`, `ski`, `spki`, `spkisha1`, or `subjectsha1`. |
-| `--limit` | int | `100` | The most certificates per lookup. |
+| `--limit` | int | `100` | The most certificates per lookup, `0` or less for `crtsh:limit`. |
 | `--chain` | flag | false | Also model each certificate's chain. |
 | `--yield` | flag | false | With inbound nodes, yield the `crypto:x509:cert` nodes instead of the inbound nodes. |
+| `--no-timeout` | flag | false | Run the crt.sh queries with no timeout. They run one at a time, so this holds up every other call, see [`--no-timeout`](#common-behaviour). |
 
 Identifier types:
 
@@ -122,7 +138,7 @@ slib.crtsh.search [--dns <d>] [--cn <s>] [--org <s>] [--ou <s>] [--email <s>] [-
                   [--uri <s>] [--subject <dn>] [--identity <s>] [--issuer <name>]
                   [--caid <id> ...] [--exact] [--valid] [--since <time>] [--until <time>]
                   [--expires-after <time>] [--expires-before <time>] [--no-precerts]
-                  [--limit <n>] [--chain]
+                  [--limit <n>] [--chain] [--no-timeout]
 ```
 
 Requires `slib.crtsh.user`.
@@ -147,8 +163,9 @@ Requires `slib.crtsh.user`.
 | `--expires-after` | time | none | Only certificates that expire (notAfter) on or after this time. |
 | `--expires-before` | time | none | Only certificates that expire (notAfter) before this time. A certificate without a notAfter never matches. Must be after `--expires-after`. |
 | `--no-precerts` | flag | false | Exclude precertificates (those with the CT poison extension). |
-| `--limit` | int | `100` | The most certificates to model (per inbound node). |
+| `--limit` | int | `100` | The most certificates to model (per inbound node), `0` or less for `crtsh:limit`. |
 | `--chain` | flag | false | Also model each certificate's chain. |
+| `--no-timeout` | flag | false | Run the crt.sh queries with no timeout. They run one at a time, so this holds up every other call, see [`--no-timeout`](#common-behaviour). |
 
 Every given option must match. Without any field, `--issuer`, or `--caid`, the inbound nodes
 are searched. In that case the other options (`--exact`, `--valid`, the times,
@@ -280,6 +297,7 @@ certificate itself is never returned.
 
 ```text
 slib.crtsh.pivot --by <how> [--cert <valu> ...] [--valid] [--no-precerts] [--limit <n>] [--chain]
+                 [--no-timeout]
 ```
 
 Requires `slib.crtsh.user`.
@@ -290,8 +308,9 @@ Requires `slib.crtsh.user`.
 | `--cert` | str, repeatable | `[]` | A crt.sh ID, SHA-256, or SHA-1 to pivot from instead of the inbound nodes. |
 | `--valid` | flag | false | Only certificates that haven't expired. |
 | `--no-precerts` | flag | false | Exclude precertificates. |
-| `--limit` | int | `100` | The most certificates to model per source certificate. |
+| `--limit` | int | `100` | The most certificates to model per source certificate, `0` or less for `crtsh:limit`. |
 | `--chain` | flag | false | Also model each certificate's chain. |
+| `--no-timeout` | flag | false | Run the crt.sh queries with no timeout. They run one at a time, so this holds up every other call, see [`--no-timeout`](#common-behaviour). |
 
 | `--by` | Returns | Shared value |
 | --- | --- | --- |
@@ -327,7 +346,7 @@ slib.crtsh.pivot --by serial --cert 12337892544
 Model every chain from certificates up to their roots and yield every certificate in them.
 
 ```text
-slib.crtsh.chain [--cert <valu> ...] [--print]
+slib.crtsh.chain [--cert <valu> ...] [--print] [--no-timeout]
 ```
 
 Requires `slib.crtsh.user`.
@@ -336,6 +355,7 @@ Requires `slib.crtsh.user`.
 | --- | --- | --- | --- |
 | `--cert` | str, repeatable | `[]` | A crt.sh ID, SHA-256, or SHA-1 to build the chain of instead of the inbound nodes. |
 | `--print` | flag | false | Print each chain, one line per certificate: `crt.sh ID <id>: <subject DN>`. |
+| `--no-timeout` | flag | false | Run the crt.sh queries with no timeout. They run one at a time, so this holds up every other call, see [`--no-timeout`](#common-behaviour). |
 
 crt.sh groups certificates by CA (a name and key pair), so a certificate's issuer may have
 several certificates: cross-signs and reissues. Each one is a possible parent, so a certificate
@@ -378,7 +398,7 @@ certificates they issued.
 ```text
 slib.crtsh.ca [<name>] [--id <caid> ...] [--certs] [--issued] [--valid] [--since <time>]
               [--until <time>] [--expires-after <time>] [--expires-before <time>]
-              [--no-precerts] [--limit <n>] [--chain]
+              [--no-precerts] [--limit <n>] [--chain] [--no-timeout]
 ```
 
 Requires `slib.crtsh.user`.
@@ -395,8 +415,9 @@ Requires `slib.crtsh.user`.
 | `--expires-after` | time | none | With `--issued`, only certificates that expire on or after this time. |
 | `--expires-before` | time | none | With `--issued`, only certificates that expire before this time. |
 | `--no-precerts` | flag | false | With `--issued`, exclude precertificates. |
-| `--limit` | int | `100` | The most CAs, and the most issued certificates. |
+| `--limit` | int | `100` | The most CAs, and the most issued certificates, `0` or less for `crtsh:limit`. |
 | `--chain` | flag | false | With `--issued`, also model each certificate's chain. |
+| `--no-timeout` | flag | false | Run the crt.sh queries with no timeout. They run one at a time, so this holds up every other call, see [`--no-timeout`](#common-behaviour). |
 
 A name or `--id` is required (`BadArg: slib.crtsh.ca requires a CA name or --id.`). A name and
 IDs together match CAs that satisfy either. The CAs (at most `--limit`, lowest crt.sh CA ID
@@ -473,7 +494,7 @@ Requires `slib.crtsh.admin`.
 | --- | --- | --- | --- |
 | `sql` | str | | The SQL to run. |
 | `--args` | any | none | A list of positional query arguments for `$1`, `$2`, and so on. |
-| `--limit` | int | `100` | The most rows to return. Capped by `crtsh:sql:limit` (1000 by default). |
+| `--limit` | int | `100` | The most rows to return. Capped by `crtsh:sql:limit` (1000 by default), `0` or less for that max. |
 
 It prints the service's count, `<n> rows` (or `<n> rows (the limit of <limit>, there may be
 more)` when as many rows as the effective limit came back: `--limit`, capped by
@@ -497,7 +518,7 @@ escaped identifier (`U&"..."`), are refused. The `pg_advisory_xact_lock` functio
 The arguments stay query parameters, so the query runs as one plain extended-protocol
 statement under the **server's** `statement_timeout` (30s on crt.sh), not
 `crtsh:statement:timeout`. Narrow heavy queries, for example with a notAfter window on the
-partition key. [Raw SQL](database.md#raw-sql) has the details and limits.
+partition key. It has no `--no-timeout`. [Raw SQL](database.md#raw-sql) has the details and limits.
 
 Arguments must have the type the SQL expects. In Storm, `((183267),)` is a list holding an int,
 and `(183267,)` a list holding a str:

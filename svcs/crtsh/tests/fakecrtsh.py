@@ -853,8 +853,8 @@ class FakeCrtshDb:
     async def close(self):
         self.closed = True
 
-    async def certs(self, lookups, limit=100):
-        self._call("certs", lookups=lookups, limit=limit)
+    async def certs(self, lookups, limit=100, notimeout=False):
+        self._call("certs", lookups=lookups, limit=limit, notimeout=notimeout)
         return [self._row(r) for r in self.pki.rows if self._match(r, lookups)][:limit]
 
     async def certsByIdentity(
@@ -870,6 +870,7 @@ class FakeCrtshDb:
         limit=1000,
         expires_after=None,
         expires_before=None,
+        notimeout=False,
     ):
         self._call(
             "certsByIdentity",
@@ -884,6 +885,7 @@ class FakeCrtshDb:
             limit=limit,
             expires_after=expires_after,
             expires_before=expires_before,
+            notimeout=notimeout,
         )
         # plainto_tsquery(plain) && 'prefix':*::tsquery @@ identities(...): every word of the
         # plain text is a word of the cert, and each prefix (lowercased, as one lexeme) starts
@@ -932,6 +934,7 @@ class FakeCrtshDb:
         limit=1000,
         expires_after=None,
         expires_before=None,
+        notimeout=False,
     ):
         self._call(
             "certsByIssuer",
@@ -944,6 +947,7 @@ class FakeCrtshDb:
             limit=limit,
             expires_after=expires_after,
             expires_before=expires_before,
+            notimeout=notimeout,
         )
         sources = set(caids or [])
         if issuer:
@@ -965,8 +969,8 @@ class FakeCrtshDb:
             found.extend(self._row(r) for r in self._newest(rows)[:limit])
         return found
 
-    async def related(self, by, cert, valid=False, limit=100):
-        self._call("related", by=by, cert=cert, valid=valid, limit=limit)
+    async def related(self, by, cert, valid=False, limit=100, notimeout=False):
+        self._call("related", by=by, cert=cert, valid=valid, limit=limit, notimeout=notimeout)
         source = next((r for r in self.pki.rows if self._match(r, cert)), None)
         if source is None:
             return []
@@ -984,8 +988,8 @@ class FakeCrtshDb:
             rows = self._newest(rows)
         return [self._row(r) for r in rows[:limit]]
 
-    async def chain(self, cert, maxdepth=10, maxrows=500):
-        self._call("chain", cert=cert, maxdepth=maxdepth, maxrows=maxrows)
+    async def chain(self, cert, maxdepth=10, maxrows=500, notimeout=False):
+        self._call("chain", cert=cert, maxdepth=maxdepth, maxrows=maxrows, notimeout=notimeout)
         leaf = next((r for r in self.pki.rows if self._match(r, cert)), None)
         if leaf is None:
             return []
@@ -1005,8 +1009,8 @@ class FakeCrtshDb:
                     frontier.append((row, depth + 1, path + [row["id"]]))
         return out[:maxrows]
 
-    async def cas(self, caids=None, name=None, certs=False, limit=100):
-        self._call("cas", caids=caids, name=name, certs=certs, limit=limit)
+    async def cas(self, caids=None, name=None, certs=False, limit=100, notimeout=False):
+        self._call("cas", caids=caids, name=name, certs=certs, limit=limit, notimeout=notimeout)
         ids = [
             i
             for i, n in CA_NAMES.items()

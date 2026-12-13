@@ -8,7 +8,8 @@ init {
         $lib.raise(BadArg, "slib.crtsh.ca requires a CA name or --id.")
     }
 
-    $retn = $priv.cas(name=$cmdopts.name, caids=$cmdopts.id, certs=$cmdopts.certs, limit=$cmdopts.limit)
+    $retn = $priv.cas(name=$cmdopts.name, caids=$cmdopts.id, certs=$cmdopts.certs, limit=$cmdopts.limit,
+                     notimeout=$cmdopts.no_timeout)
     $cas = ([])
     if (not $util.failed($retn, "Finding CAs")) { $cas = $retn.data }
 
@@ -39,7 +40,7 @@ fini {
     if ($cmdopts.issued and $caids) {
         for $n in $crtsh.issued(caids=$caids, valid=$cmdopts.valid, since=$util.toTime($cmdopts.since),
                                 until=$util.toTime($cmdopts.until), precerts=(not $cmdopts.no_precerts),
-                                limit=$cmdopts.limit, chain=$cmdopts.chain,
+                                limit=$cmdopts.limit, chain=$cmdopts.chain, notimeout=$cmdopts.no_timeout,
                                 expires_after=$util.toTime($cmdopts.expires_after),
                                 expires_before=$util.toTime($cmdopts.expires_before)) {
             yield $n

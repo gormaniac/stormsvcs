@@ -1,7 +1,8 @@
 init {
     $crtsh = $lib.import(slib.crtsh.lib)
     $util = $lib.import(slib.crtsh.util)
-    $opts = ({"kind": $cmdopts.type, "limit": $cmdopts.limit, "chain": $cmdopts.chain})
+    $opts = ({"kind": $cmdopts.type, "limit": $cmdopts.limit, "chain": $cmdopts.chain,
+               "notimeout": $cmdopts.no_timeout})
     $explicit = $util.given($cmdopts.valus)
     // Whether any node came in, so the fini block can tell when there were none.
     $state = ({"inbound": false})
@@ -19,11 +20,13 @@ if ($key = null) {
 -$($key = null)
 
 ($kind, $valu) = $key
-divert $cmdopts.yield $util.nodes($crtsh.lookup(($valu,), kind=$kind, limit=$opts.limit, chain=$opts.chain))
+divert $cmdopts.yield $util.nodes($crtsh.lookup(($valu,), kind=$kind, limit=$opts.limit, chain=$opts.chain,
+                                                notimeout=$opts.notimeout))
 
 fini {
     if $explicit {
-        for $n in $crtsh.lookup($cmdopts.valus, kind=$opts.kind, limit=$opts.limit, chain=$opts.chain) {
+        for $n in $crtsh.lookup($cmdopts.valus, kind=$opts.kind, limit=$opts.limit, chain=$opts.chain,
+                                notimeout=$opts.notimeout) {
             yield $n
         }
     } elif (not $state.inbound) {
