@@ -8,13 +8,13 @@ The package has no public Storm library API. Its modules exist to serve its comm
 | --- | --- | --- |
 | `slib.malpedia.priv.user` | `asroot`, for holders of `slib.malpedia.user` | `status()` and `find(kind, needle)`, which wrap the service calls. They return the raw `TelepathRetn`. |
 | `slib.malpedia.priv.sync` | `asroot`, for `slib.malpedia.sync` | `refreshLimit()`, `reqEdit(name)`, `pull(force=false)`, `sync(force=false, full=false, pull=true, progress=false)`, `refresh(actors, families, nolimit=false)`. |
-| `slib.malpedia.priv.admin` | `asroot`, for `slib.malpedia.admin` | `cron()`, `schedule(period)`, `enable(enabled=true)`, `unschedule()`, `autoSchedule()`, `tagSettings()`, `setTagPrefix(name, prefix)`, `resetView()`. |
+| `slib.malpedia.priv.admin` | `asroot`, for `slib.malpedia.admin` | `cron()`, `schedule(period)`, `enable(enabled=true)`, `unschedule()`, `autoSchedule()`, `tagSettings()`, `setTagPrefix(name, prefix)` (records the replaced prefix), `oldTagPrefixes()`, `cleanupTags(prefixes=null, tlps=null, apply=false)`, `resetView()`. |
 | `slib.malpedia.model` | none | The modeling functions, see [Data model](model.md). |
 | `slib.malpedia.util` | none | Printing helpers (`data`, `when`, `table`, `kindCounts`, `plural`, `nodes`). |
 
 Anyone with `slib.malpedia.sync` can import `slib.malpedia.priv.sync`. So `sync()` and
 `refresh()` run the same checks as the commands: `reqEdit()` (the layer's `node.add.<form>`
-permissions), `slib.malpedia.admin` for `force`/`nolimit`, and the 25-ID refresh limit, which
+permissions), `slib.malpedia.admin` for `force`/`nolimit`, and the 100-ID refresh limit, which
 raises `BadArg`.
 
 `sync()` returns:

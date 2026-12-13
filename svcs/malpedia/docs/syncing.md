@@ -200,8 +200,9 @@ guard, leaves the previous snapshot intact.
 `slib.malpedia.priv.sync.sync()` runs as root after the optional pull:
 
 1. `viewInfo(view)` returns the tag prefixes the view last synced with. `model.conf(old=...)`
-   compares them to the current globals. If either changed, the sync becomes a full sync, and
-   the model removes tags under the old prefix.
+   compares them to the current globals. If either changed, the sync becomes a full sync, to
+   add the new tags. The tags under the old prefix are kept (an admin removes them with
+   `slib.malpedia.admin.tags.cleanup`).
 2. `model.conf()` also makes sure the `meta:source`, the `malpedia` reporter `ou:org` and the
    `meta:ruleset` exist in the view.
 3. For each kind, in the order `news`, `actor`, `family`, `yara`, it iterates

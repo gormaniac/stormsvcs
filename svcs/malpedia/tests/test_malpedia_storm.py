@@ -76,7 +76,7 @@ class TestMalpediaStormPkg(s_tests.SynTest):
                 self.eq([errretn], [b async for b in prox.changes("a" * 32, "actor")])
 
     async def test_pkg(self):
-        assert len(CMDS) == 7
+        assert len(CMDS) == 8
 
         async with fm.malpediaSvc(self) as (core, svc, fake):
             msgs = await core.stormlist("service.list")
@@ -711,6 +711,7 @@ class TestMalpediaStormSync(s_tests.SynTest):
                 "slib.malpedia.status",
                 "slib.malpedia.refresh --actor apt28",
                 "slib.malpedia.admin.tags",
+                "slib.malpedia.admin.tags.cleanup",
                 "slib.malpedia.admin.schedule",
                 "slib.malpedia.admin.reset --yes",
             ):
@@ -839,22 +840,22 @@ class TestMalpediaStormAuditFixes(s_tests.SynTest):
             self.stormIsInWarn("Unable to refresh actor a b: Invalid Malpedia actor ID", msgs)
 
     async def test_refresh_limits(self):
-        # MALP-06: a refresh asks for at most 25 actors and families, and each one only once.
+        # MALP-06: a refresh asks for at most 100 actors and families, and each one only once.
         async with fm.malpediaSvc(self) as (core, svc, fake):
             self.stormHasNoErr(await core.stormlist("slib.malpedia.sync"))
 
-            args = " ".join(f"--actor a{i}" for i in range(26))
+            args = " ".join(f"--actor a{i}" for i in range(101))
             start = len(fake.requests)
             msgs = await core.stormlist(f"slib.malpedia.refresh {args}")
             self.stormIsInWarn(
-                "Not refreshing 26 actors and families at once, the limit is 25.", msgs
+                "Not refreshing 101 actors and families at once, the limit is 100.", msgs
             )
             assert len(fake.requests) == start
             # Unless an admin uses --no-limit.
             msgs = await core.stormlist(f"slib.malpedia.refresh {args} --no-limit")
             self.stormHasNoErr(msgs)
             self.stormIsInWarn("Unable to refresh actor a", msgs)
-            assert fake.countPaths("/api/get/actor/a") == 26
+            assert fake.countPaths("/api/get/actor/a") == 101
 
             # Inbound nodes: duplicates are refreshed once, and the rest are skipped past the limit.
             start = len(fake.requests)
@@ -865,12 +866,12 @@ class TestMalpediaStormAuditFixes(s_tests.SynTest):
             assert len(await core.nodes(q + " --yield")) == 1
 
             await core.nodes(
-                "for $i in $lib.range(30) { [ risk:threat=(fake, $i) :reporter:name=malpedia :ext:id=`fake{$i}` ] }"
+                "for $i in $lib.range(105) { [ risk:threat=(fake, $i) :reporter:name=malpedia :ext:id=`fake{$i}` ] }"
             )
             start = len(fake.requests)
             msgs = await core.stormlist("risk:threat:ext:id^=fake | slib.malpedia.refresh")
-            self.stormIsInWarn("Refreshed 25 actors and families, skipping the rest.", msgs)
-            assert fake.countPaths("/api/get/actor/fake") == 25
+            self.stormIsInWarn("Refreshed 100 actors and families, skipping the rest.", msgs)
+            assert fake.countPaths("/api/get/actor/fake") == 100
 
             visi = await core.auth.addUser("visi")
             await visi.addRule((True, ("slib", "malpedia", "sync")))
@@ -916,11 +917,11 @@ class TestMalpediaStormAuditFixes(s_tests.SynTest):
                 "return($sync.sync(force=(true)))",
                 "--force needs the slib.malpedia.admin permission",
             )
-            ids = [f"a{i}" for i in range(26)]
+            ids = [f"a{i}" for i in range(101)]
             q = "return($sync.refresh($ids, ([])))"
             with self.raises(Exception) as cm:
                 await core.callStorm(mod + q, opts={**opts, "vars": {"ids": ids}})
-            assert "Not refreshing 26 actors and families at once, the limit is 25." in str(
+            assert "Not refreshing 101 actors and families at once, the limit is 100." in str(
                 cm.exception
             )
             q = "return($sync.refresh($ids, ([]), nolimit=(true)))"
@@ -1018,70 +1019,98 @@ class TestMalpediaStormAuditFixes(s_tests.SynTest):
             apt28 = (await core.nodes(THREAT.format("apt28")))[0]
             assert "rep.malpedia.removed" not in apt28.tags
 
-    async def test_prefix_change_cleans_old_tags(self):
-        # MALP-09: after a prefix change, the next sync re-models every record and removes the
-        # tags it added under the old prefix.
+    async def test_prefix_change_keeps_old_tags(self):
+        # MALP-09: a prefix change is a tag change, not a model change. The next sync re-models
+        # every record to add the new tags, but doesn't remove the old ones (that's
+        # slib.malpedia.admin.tags.cleanup, an admin's choice).
         async with fm.malpediaSvc(self) as (core, svc, fake):
             self.stormHasNoErr(await core.stormlist("slib.malpedia.sync"))
             assert await count(core, "#rep.malpedia.threat.apt28") == 2
+            before = await count(core, "#rep.malpedia")
 
             msgs = await core.stormlist("slib.malpedia.admin.tags --prefix rep.mp --tlp-prefix tlp")
-            self.stormIsInPrint("models every record again", msgs)
-            # An article that loses an actor while the prefix changes loses the old tag too.
-            fake.state["version"]["version"] += 1
-            fake.state["references"][fm.URL_SEDNIT] = fake.state["references"][fm.URL_SEDNIT][:1]
+            self.stormIsInPrint("use slib.malpedia.admin.tags.cleanup", msgs)
 
-            msgs = await core.stormlist("slib.malpedia.sync")
+            msgs = await core.stormlist("slib.malpedia.sync --no-pull")
             self.stormHasNoErr(msgs)
             self.stormIsInPrint("The tag prefixes changed since this view's last sync", msgs)
-            self.stormIsInPrint("Modeling 5 news records.", msgs)
-            # The old tags are gone, parents included.
-            assert await count(core, "#rep.malpedia") == 0
-            assert await count(core, "#rep.mp.threat.apt28") == 1
+            self.stormIsInPrint("The old tags are kept", msgs)
+            # The old tags are still there, and the new ones are added.
+            assert await count(core, "#rep.malpedia") == before
+            assert await count(core, "#rep.malpedia.threat.apt28") == 2
+            assert await count(core, "#rep.mp.threat.apt28") == 2
             assert await count(core, "#rep.mp.mal.win.xagent") == 5
             assert await count(core, "#tlp.white") == 3
-            news = (await core.nodes(getNews(fm.URL_SEDNIT)))[0]
-            assert "rep.mp.threat.apt28" not in news.tags
 
             # The next sync is incremental again.
             msgs = await core.stormlist("slib.malpedia.sync")
             self.stormNotInPrint("Modeling", msgs)
             self.stormNotInPrint("tag prefixes changed", msgs)
 
-    async def test_prefix_change_with_failures(self):
-        # The new tag prefixes aren't recorded until every record was modeled with them, so a
-        # record that failed still loses its old tags on a later sync.
+    async def test_tags_cleanup(self):
+        # MALP-09: slib.malpedia.admin.tags.cleanup removes the tags under the old prefixes,
+        # as a dry run unless --apply is used.
         async with fm.malpediaSvc(self) as (core, svc, fake):
             self.stormHasNoErr(await core.stormlist("slib.malpedia.sync"))
-            view = await core.callStorm("return($lib.view.get().iden)")
+            # Someone else's tags under the old prefixes, on a node slib.malpedia didn't model.
+            await core.nodes(
+                "[ inet:fqdn=example.com +#rep.malpedia.threat.mine +#rep.malpedia.tlp.x ]"
+            )
+            msgs = await core.stormlist("slib.malpedia.admin.tags.cleanup")
+            self.stormIsInPrint("No tags to remove under the old prefixes.", msgs)
+
             self.stormHasNoErr(
                 await core.stormlist("slib.malpedia.admin.tags --prefix rep.mp --tlp-prefix tlp")
             )
+            self.stormHasNoErr(await core.stormlist("slib.malpedia.sync --no-pull"))
+            before = await count(core, "#rep.malpedia")
+            assert before > 1
 
-            changes = svc.changes
+            # A dry run changes nothing.
+            msgs = await core.stormlist("slib.malpedia.admin.tags.cleanup")
+            self.stormHasNoErr(msgs)
+            self.stormIsInPrint(
+                "Would remove #rep.malpedia.threat (and the tags under it) from", msgs
+            )
+            self.stormIsInPrint("Would remove #rep.malpedia.mal", msgs)
+            self.stormIsInPrint("Would remove #rep.malpedia.tlp", msgs)
+            self.stormIsInPrint("Dry run, nothing was changed.", msgs)
+            assert await count(core, "#rep.malpedia") == before
 
-            async def broken(view, kind, **kwargs):
-                async for batch in changes(view, kind, **kwargs):
-                    for item in batch["upsert"]:
-                        if kind == "actor" and item["key"] == "apt28":
-                            item["rec"] = None
-                    yield batch
+            # --apply removes them (parents included), and keeps the new ones.
+            msgs = await core.stormlist("slib.malpedia.admin.tags.cleanup --apply")
+            self.stormHasNoErr(msgs)
+            self.stormIsInPrint("Removed #rep.malpedia.threat (and the tags under it) from", msgs)
+            assert await nodeset(core, "#rep.malpedia") == {("inet:fqdn", "example.com")}
+            assert await count(core, "#rep.mp.threat.apt28") == 2
+            assert await count(core, "#tlp.white") == 3
 
-            with mock.patch.object(svc, "changes", broken):
-                summary = await syncSummary(core, pull=False)
-            assert summary["retagged"] is True
-            assert summary["kinds"]["actor"]["failed"] == 1
-            assert (await svc.viewInfo(view))["tags"]["prefix"] == "rep.malpedia"
-            assert await count(core, "risk:threat#rep.malpedia.threat.apt28") == 1
+            # Running it again is safe.
+            for q in (
+                "slib.malpedia.admin.tags.cleanup --apply",
+                "slib.malpedia.admin.tags.cleanup",
+            ):
+                msgs = await core.stormlist(q)
+                self.stormHasNoErr(msgs)
+                self.stormIsInPrint("No tags to remove under the old prefixes.", msgs)
+            msgs = await core.stormlist(
+                "slib.malpedia.admin.tags.cleanup --prefix rep.malpedia --apply"
+            )
+            self.stormIsInPrint("No tags to remove", msgs)
+            assert await nodeset(core, "#rep.malpedia") == {("inet:fqdn", "example.com")}
 
-            # The next sync models every record again, and APT28 loses its old tags.
-            summary = await syncSummary(core, pull=False)
-            assert summary["retagged"] is True
-            assert summary["kinds"]["actor"]["failed"] == 0
-            assert await count(core, "#rep.malpedia") == 0
-            assert await count(core, "risk:threat#rep.mp.threat.apt28") == 1
-            assert (await svc.viewInfo(view))["tags"] == {"prefix": "rep.mp", "tlp": "tlp"}
-            assert (await syncSummary(core, pull=False))["retagged"] is False
+            # Prefixes in use are never cleaned up.
+            msgs = await core.stormlist("slib.malpedia.admin.tags.cleanup --prefix rep.mp --apply")
+            self.stormIsInWarn("Not cleaning up rep.mp", msgs)
+            assert await count(core, "#rep.mp.threat.apt28") == 2
+
+            # It's for admins.
+            visi = await core.auth.addUser("visi")
+            await visi.addRule((True, ("slib", "malpedia", "sync")))
+            msgs = await core.stormlist(
+                "slib.malpedia.admin.tags.cleanup --prefix rep.mp", opts={"user": visi.iden}
+            )
+            self.stormIsInErr("slib.malpedia.admin", msgs)
 
     async def test_modeling(self):
         # MALP-13: :soft, :ext:ids from other sources, and -(refs)> instead of -(about)>.

@@ -18,7 +18,7 @@ init {
     // The most actors and families one refresh() asks Malpedia for (2-3 requests each),
     // unless an admin uses nolimit. Malpedia is a free community resource, the daily sync
     // gets everything.
-    $maxrefresh = (25)
+    $maxrefresh = (100)
 }
 
 // The most actors and families one refresh() gets, without nolimit.
@@ -99,8 +99,8 @@ function _batch(view, kind, batch, conf, summary) {
 // "errors", "retagged": whether the tag prefixes changed since the view's last sync}.
 //
 // When a tag prefix changed since the view's last sync, every record is modeled again (like
-// full=(true)) and loses the tags it got under the old prefix. If any record fails to model,
-// the next sync does that again.
+// full=(true)) to add the new tags. The tags under the old prefix are kept (see
+// slib.malpedia.admin.tags.cleanup). If any record fails to model, the next sync does that again.
 function sync(force=(false), full=(false), pull=(true), progress=(false)) {
     $reqEdit("slib.malpedia.sync")
     if ($force and $pull) { $_reqAdmin("slib.malpedia.sync --force") }
@@ -128,7 +128,7 @@ function sync(force=(false), full=(false), pull=(true), progress=(false)) {
         $full = (true)
         $summary.retagged = (true)
         if $progress {
-            $lib.print(`slib.malpedia.sync: The tag prefixes changed since this view's last sync, modeling every record to replace the old tags.`)
+            $lib.print(`slib.malpedia.sync: The tag prefixes changed since this view's last sync, modeling every record to add the new tags. The old tags are kept, see slib.malpedia.admin.tags.cleanup.`)
         }
     }
 
