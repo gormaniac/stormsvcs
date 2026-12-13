@@ -24,6 +24,8 @@ Known differences from the Storm model, because bulk ingest can only add and set
 * Array props (``file:bytes:ssdeeps``, ``risk:tool:software:soft:names``) are set to the values
   seen in the import, replacing (not adding to) values on existing nodes.
 * ``file:bytes:name`` is set even when an existing node already has a name.
+* ``abusech:<platform>`` node data is replaced with the import's values, not merged into the
+  node's existing values.
 * Files only known by an MD5/SHA1 (ex. ThreatFox hash IOCs) always get a ``guid:`` file:bytes,
   where Storm would reuse an existing node with that hash.
 """
@@ -55,7 +57,7 @@ PLATFORMS = {
 """The inet:service:platform name and URL of each platform (see the Storm model's ``$platnames``).
 """
 
-BUILDER_VERSION = 3
+BUILDER_VERSION = 4
 """Bumped when the nodes the builder creates change, recorded with each bulk import."""
 
 Ndef = tuple[str, Any]
@@ -104,7 +106,7 @@ class NodeBuilder:
         nodes = self.held if hold or ndef in self.held else self.nodes
         info = nodes.get(ndef)
         if info is None:
-            info = nodes[ndef] = {"props": {}, "tags": {}, "edges": set()}
+            info = nodes[ndef] = {"props": {}, "tags": {}, "edges": set(), "nodedata": {}}
         return info
 
     def node(self, form: str, valu: Any, hold: bool = False) -> Ndef | None:
@@ -206,6 +208,19 @@ class NodeBuilder:
         for tag in tags:
             if tag:
                 self.tag(ndef, f"{self.prefix}.{plat}.{tag}", first, last)
+
+    def data(self, ndef: Ndef | None, plat: str, data: dict | None) -> None:
+        """Save a record's unmodeled fields as node data (like ``setData()``).
+
+        Merged with the import's earlier values, but replacing the node's existing
+        ``abusech:<plat>`` node data.
+        """
+
+        if ndef is None or not data:
+            return
+        valus = {k: v for k, v in data.items() if v is not None}
+        if valus:
+            self._info(ndef)["nodedata"].setdefault(f"abusech:{plat}", {}).update(valus)
 
     def edge(self, n1: Ndef | None, verb: str, n2: Ndef | None) -> None:
         """Link two nodes with a light edge, n1 -(verb)> n2 (see ``edge()``)."""
@@ -357,6 +372,7 @@ class NodeBuilder:
         self.prop(ndef, "multi:count", sc.get("count"))
         self.prop(ndef, "multi:count:malicious", sc.get("malicious"))
         self.seen(ndef, plat)
+        self.data(ndef, plat, sc.get("data"))
         for cat in sc.get("categories") or ():
             self.addArray(ndef, "categories", str(cat).lower())
         self.refNode(sc.get("link"), file, plat)
@@ -386,6 +402,9 @@ class NodeBuilder:
             ("dhash_icon", "_dhash_icon"),
         ):
             self.prop(file, prop, s.get(key))
+        self.data(file, plat, s.get("data"))
+        for name in s.get("names") or ():
+            self.seen(self.node("file:filepath", (file[1], name)), plat, first, last)
 
         self.tags(file, plat, s.get("tags"), first, last)
         self.tags(file, plat, s.get("families"), first, last)
@@ -435,6 +454,7 @@ class NodeBuilder:
 
         self.refNode(u.get("reference"), urlnode, plat)
         self.reporter(u.get("reporter"), urlnode, plat)
+        self.data(urlnode, plat, u.get("data"))
 
         for pay in u.get("payloads") or ():
             file = self.sample(pay, plat)
@@ -493,6 +513,7 @@ class NodeBuilder:
             self.seen(ind, plat, first, last)
             self.edge(ind, "detects", obs)
             self.refNode(i.get("reference"), ind, plat)
+            self.data(ind, plat, i.get("data"))
 
         if i.get("family"):
             self.family(
@@ -520,6 +541,8 @@ class NodeBuilder:
             packed = {"props": info["props"], "tags": info["tags"]}
             if info["edges"]:
                 packed["edges"] = sorted(info["edges"], key=repr)
+            if info.get("nodedata"):
+                packed["nodedata"] = info["nodedata"]
             yield (ndef, packed)
 
     def flush(self) -> list[tuple]:
@@ -531,9 +554,9 @@ class NodeBuilder:
         # Held nodes are kept, but their edges (to this batch's nodes) go out with the batch.
         for ndef, info in self.held.items():
             if info["edges"]:
-                nodes.setdefault(ndef, {"props": {}, "tags": {}, "edges": set()})["edges"] |= info[
+                nodes.setdefault(ndef, {"props": {}, "tags": {}, "edges": set(), "nodedata": {}})[
                     "edges"
-                ]
+                ] |= info["edges"]
                 info["edges"] = set()
         return list(self._pack(nodes))
 

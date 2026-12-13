@@ -126,6 +126,25 @@ function setProp(n, prop, valu) {
     return($n)
 }
 
+// Save the fields of a record the model has no prop for (a dict, see norm.nodeData) as node
+// data, merged into the node's "abusech:<plat>" dict (so a later record without a field keeps
+// the earlier value). Null values are skipped.
+function setData(n, plat, data) {
+    if ($n = null or not $data) { return($n) }
+    $name = `abusech:{$plat}`
+    $cur = $n.data.get($name)
+    if ($cur = null) { $cur = ({}) }
+    $changed = $lib.false
+    for ($key, $valu) in $data {
+        if ($valu != null) {
+            $cur.$key = $valu
+            $changed = $lib.true
+        }
+    }
+    if $changed { $n.data.set($name, $cur) }
+    return($n)
+}
+
 // ---- Observables ----
 
 function ipNode(ip, plat, first=(null), last=(null)) {
@@ -318,15 +337,17 @@ License: {$r.license}` }
         else { $desc = `License: {$r.license}` }
     }
     $noteAbout($rulenode, `slib.abusech.{$plat}.rule.desc`, $desc)
+    $setData($rulenode, $plat, $r.data)
     return($rulenode)
 }
 
 // A meta:note -(about)> a node. Notes are deduplicated by their type, text, and author.
-function noteAbout(n, type, text, author=(null), time=(null)) {
+function noteAbout(n, type, text, author=(null), time=(null), data=(null), plat=(null)) {
     if ($n = null or not $text) { return() }
     $props = ({"type": $type, "text": $text})
     if $author { $props.author = $contactNode($author).value() }
     [ meta:note=$props :created ?= $time +(about)> $n ]
+    if ($data and $plat) { $setData($node, $plat, $data) }
     return($node)
 }
 
@@ -347,6 +368,7 @@ function scan(file, sc, plat) {
     $scannode = $scanNode($file, $sc, $plat)
     for $cat in $sc.categories { $addArrayValu($scannode, categories, $lib.cast(str, $cat).lower()) }
     $refNode($sc.link, $file, $plat)
+    $setData($scannode, $plat, $sc.data)
 
     // Files the vendor unpacked from this one.
     for $child in $sc.children {
@@ -431,8 +453,10 @@ function cert(c, plat, file=(null)) {
         :issuer ?= $c.issuer
         :validity:notbefore ?= $c.notbefore
         :validity:notafter ?= $c.notafter
+        :algo ?= $c.algo_oid
     ]
     $certnode = $seen($node, $plat, $c.time)
+    $setData($certnode, $plat, $c.data)
 
     if $c.blocklisted {
         $tagNode($certnode, $plat, (cscb,), $c.time)
@@ -456,6 +480,9 @@ function sample(s, plat) {
 
     $fileProps($file, $s)
     $fileExtProps($file, $s)
+    $setData($file, $plat, $s.data)
+    // Every file name it was seen with (:name is only the first), as file:filepath nodes.
+    for $name in $s.names { $filepath($file, $name, $plat, $s.first_seen, $s.last_seen) }
 
     $first = $s.first_seen
     $last = $s.last_seen
@@ -490,7 +517,8 @@ function sample(s, plat) {
 
     for $n in $s.notes { $noteAbout($file, `slib.abusech.{$plat}.info`, $n) }
     for $cmt in $s.comments {
-        $noteAbout($file, `slib.abusech.{$plat}.comment`, $cmt.text, $cmt.author, $cmt.time)
+        $noteAbout($file, `slib.abusech.{$plat}.comment`, $cmt.text, $cmt.author, $cmt.time,
+                   ({"id": $cmt.id}), $plat)
     }
 
     // The archive's password, file:bytes -(uses)> inet:passwd.
@@ -512,6 +540,13 @@ function sample(s, plat) {
     }
 
     return($file)
+}
+
+function filepath(file, name, plat, first=(null), last=(null)) {
+    if ($file = null or not $name) { return() }
+    [ file:filepath?=($file, $name) ]
+    if ($node = null) { return() }
+    return($seen($node, $plat, $first, $last))
 }
 
 function passwdNode(passwd) {
@@ -550,6 +585,7 @@ function url(u, plat=urlhaus) {
 
     $refNode($u.reference, $urlnode, $plat)
     $reporter($u.reporter, $urlnode, $plat)
+    $setData($urlnode, $plat, $u.data)
 
     for $p in $u.payloads {
         $file = $sample($p, $plat)
@@ -563,6 +599,7 @@ function urlhausHost(h) {
     if ($h = null) { return() }
     $hostnode = $host($h.host, urlhaus, $h.blacklists, $h.first_seen)
     $refNode($h.reference, $hostnode, urlhaus)
+    $setData($hostnode, urlhaus, $h.data)
     for $u in $h.urls { $url($u) }
     return($hostnode)
 }
@@ -630,6 +667,7 @@ function indicator(i, obsnode, plat) {
     $ind = $seen($node, $plat, $i.first_seen, $i.last_seen)
     $edge($ind, detects, $obsnode)
     $refNode($i.reference, $ind, $plat)
+    $setData($ind, $plat, $i.data)
     return($ind)
 }
 

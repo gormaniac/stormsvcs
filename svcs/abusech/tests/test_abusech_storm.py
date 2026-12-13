@@ -2052,3 +2052,108 @@ class TestStormOptions(s_tests.SynTest):
             # And paths that leave the API are refused (ABUSE-PY-03).
             msgs = await core.stormlist("slib.abusech.admin.request urlhaus --path ../../x")
             self.stormIsInWarn("Invalid path", msgs)
+
+
+class TestStormNodeData(s_tests.SynTest):
+    """Fields with no prop in the Synapse model are modeled or saved as node data (ABUSE-ST-02)."""
+
+    async def test_bazaar(self):
+        async with abusechSvc(self) as (core, svc, fake):
+            await core.nodes(f"slib.abusech.bazaar.lookup --hash {SHA256}")
+            f = (await core.nodes(FILE))[0]
+            assert await f.getData("abusech:bazaar") == {
+                "downloads": 42,
+                "uploads": 1,
+                "mail": {"Generic": 12},
+            }
+            # Every file name is a file:filepath (:name is only the first).
+            assert {n.get("path") for n in await core.nodes(f"{FILE} -> file:filepath")} == {
+                "invoice.exe"
+            }
+
+            # The certificate's signature algorithm is :algo (an iso:oid).
+            cert = (await core.nodes(f"crypto:x509:cert:sha256={'b' * 64}"))[0]
+            assert cert.get("algo") == "1.2.840.113549.1.1.11"
+            assert await cert.getData("abusech:bazaar") is None
+
+            # Vendor scores, on the scan.
+            scan = (await core.nodes("it:av:scan:result:scanner:name=triage"))[0]
+            assert (await scan.getData("abusech:bazaar"))["score"] == 100.0
+
+            # A MalwareBazaar comment's ID, on its note.
+            notes = await core.nodes("meta:note:type=slib.abusech.bazaar.comment")
+            assert notes
+
+            # A later record without the counts keeps the earlier values, and new values merge.
+            await core.nodes(
+                "$m = $lib.import(slib.abusech.model)"
+                f" $m.sample(({{'sha256': '{SHA256}', 'names': ['b.exe'],"
+                " 'data': {'downloads': 43, 'uploads': (null)}}), bazaar)"
+            )
+            f = (await core.nodes(FILE))[0]
+            assert (await f.getData("abusech:bazaar"))["downloads"] == 43
+            assert (await f.getData("abusech:bazaar"))["uploads"] == 1
+            assert await count(core, f"{FILE} -> file:filepath") == 2
+
+            # A signature algorithm without a known OID is node data instead.
+            await core.nodes(
+                "$m = $lib.import(slib.abusech.model)"
+                " $m.cert(({'sha1': '"
+                + "c" * 40
+                + "', 'algo': 'gost', 'data': {'algorithm': 'gost'}}), bazaar)"
+            )
+            cert = (await core.nodes(f"crypto:x509:cert:sha1={'c' * 40}"))[0]
+            assert cert.get("algo") is None
+            assert await cert.getData("abusech:bazaar") == {"algorithm": "gost"}
+
+            # YARA rule sample counts, from the rule statistics export.
+            await core.nodes("slib.abusech.bazaar.export yara")
+            rule = (await core.nodes("it:app:yara:rule:name=unixredflags3"))[0]
+            assert await rule.getData("abusech:bazaar") == {"sample_count": 117065}
+
+    async def test_urlhaus(self):
+        async with abusechSvc(self) as (core, svc, fake):
+            url = fd.URLHAUS_URL["url"]
+            await core.nodes(f"[ inet:url={url} ] | slib.abusech.urlhaus.lookup")
+            u = (await core.nodes(f"inet:url={url}"))[0]
+            assert await u.getData("abusech:urlhaus") == {"id": "105821"}
+            f = (await core.nodes(f"file:bytes=sha256:{fd.PAYLOAD}"))[0]
+            assert await f.getData("abusech:urlhaus") == {
+                "download": f"https://urlhaus-api.abuse.ch/v1/download/{fd.PAYLOAD}/"
+            }
+            assert await count(core, f"file:bytes=sha256:{fd.PAYLOAD} -> file:filepath") == 1
+            vt = (await core.nodes("it:av:scan:result:scanner:name=virustotal"))[0]
+            assert (await vt.getData("abusech:urlhaus"))["score"] == 16.67
+
+            await core.nodes("[ inet:ipv4=1.2.3.4 ] | slib.abusech.urlhaus.lookup")
+            host = (await core.nodes("inet:ipv4=1.2.3.4"))[0]
+            assert await host.getData("abusech:urlhaus") == {"url_count": 1}
+            u = (await core.nodes("inet:url=http://1.2.3.4/i"))[0]
+            assert await u.getData("abusech:urlhaus") == {"id": "2000", "takedown": 3600}
+
+            await core.nodes(f"[ file:bytes=sha256:{fd.PAYLOAD} ] | slib.abusech.urlhaus.lookup")
+            f = (await core.nodes(f"file:bytes=sha256:{fd.PAYLOAD}"))[0]
+            assert (await f.getData("abusech:urlhaus"))["url_count"] == 1
+
+    async def test_threatfox(self):
+        async with abusechSvc(self) as (core, svc, fake):
+            await core.nodes("[ inet:fqdn=gaga.com ] | slib.abusech.threatfox.lookup")
+            ind = (await core.nodes("it:sec:stix:indicator:id=threatfox--41"))[0]
+            assert await ind.getData("abusech:threatfox") == {
+                "ioc_type_desc": "Domain that is used for botnet Command&control (C&C)",
+                "credits": ({"from": "abuse_ch", "amount": 5},),
+            }
+
+    async def test_yaraify(self):
+        async with abusechSvc(self) as (core, svc, fake):
+            await core.nodes(f"[ {FILE} ] | slib.abusech.yaraify.lookup")
+            f = (await core.nodes(FILE))[0]
+            assert await f.getData("abusech:yaraify") == {
+                "sightings": 3,
+                "tasks": ("cfa49f83-6d98-11ed-a71a-42010aa4000b",),
+            }
+            # The task's file name is a file:filepath too.
+            assert {n.get("path") for n in await core.nodes(f"{FILE} -> file:filepath")} == {
+                "invoice.exe",
+                "invoice2.exe",
+            }

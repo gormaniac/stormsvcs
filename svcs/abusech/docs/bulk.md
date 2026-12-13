@@ -160,6 +160,8 @@ A bulk import can only add and set, so on nodes that already exist:
 - Array props (`file:bytes:ssdeeps`, `risk:tool:software:soft:names`) are set to the values
   in the import, replacing (not adding to) existing values.
 - `file:bytes:name` is set even when the node already has a name.
+- `abusech:<platform>` node data is replaced with the import's values, not merged into the
+  node's existing values.
 - Files only known by an MD5/SHA1 (ex. ThreatFox hash IOCs) always get a `guid:` `file:bytes`,
   where Storm would reuse an existing node with that hash.
 - Guid nodes made from props (`risk:tool:software`, `inet:service:account`,

@@ -212,6 +212,15 @@ def lower(valu: Any) -> str | None:
     return valu or None
 
 
+def nodeData(**kwargs: Any) -> dict:
+    """The fields of a record the Synapse model has no prop for, saved as node data.
+
+    Drops unset values (None and empty strings, lists and dicts) but keeps zeros.
+    """
+
+    return {k: v for k, v in kwargs.items() if v is not None and v != "" and v != [] and v != {}}
+
+
 def normTag(valu: Any) -> str | None:
     """Normalize a value into one Synapse tag segment (ex. "Cobalt Strike" -> "cobalt_strike")."""
 
@@ -488,6 +497,7 @@ def normRule(rule: dict) -> dict | None:
         "license": rule.get("yarahub_license"),
         "family": lower(rule.get("malpedia_family")),
         "text": rule.get("rule") or rule.get("text") or rule.get("yara_rule"),
+        "data": nodeData(sample_count=toInt(rule.get("sample_cnt") or rule.get("sample_count"))),
     }
 
 
@@ -495,6 +505,30 @@ def normRules(rules: Any) -> list[dict]:
     """Normalize a list of YARA rules (see ``normRule``), dropping invalid ones."""
 
     return [r for r in (normRule(r) for r in lst(rules)) if r]
+
+
+SIG_ALGO_OIDS = {
+    "md2withrsaencryption": "1.2.840.113549.1.1.2",
+    "md5withrsaencryption": "1.2.840.113549.1.1.4",
+    "sha1withrsaencryption": "1.2.840.113549.1.1.5",
+    "rsassa-pss": "1.2.840.113549.1.1.10",
+    "sha256withrsaencryption": "1.2.840.113549.1.1.11",
+    "sha384withrsaencryption": "1.2.840.113549.1.1.12",
+    "sha512withrsaencryption": "1.2.840.113549.1.1.13",
+    "sha224withrsaencryption": "1.2.840.113549.1.1.14",
+    "dsa-with-sha1": "1.2.840.10040.4.3",
+    "dsa_with_sha256": "2.16.840.1.101.3.4.3.2",
+    "ecdsa-with-sha1": "1.2.840.10045.4.1",
+    "ecdsa-with-sha224": "1.2.840.10045.4.3.1",
+    "ecdsa-with-sha256": "1.2.840.10045.4.3.2",
+    "ecdsa-with-sha384": "1.2.840.10045.4.3.3",
+    "ecdsa-with-sha512": "1.2.840.10045.4.3.4",
+    "ed25519": "1.3.101.112",
+    "ed448": "1.3.101.113",
+}
+"""OIDs of the certificate signature algorithm names abuse.ch reports (OpenSSL's names, lower
+case), for ``crypto:x509:cert:algo``.
+"""
 
 
 def normCert(cert: dict, blocklist: bool = False) -> dict | None:
@@ -524,6 +558,7 @@ def normCert(cert: dict, blocklist: bool = False) -> dict | None:
         "notbefore": ts(cert.get("valid_from")),
         "notafter": ts(cert.get("valid_to")),
         "algo": cert.get("algorithm"),
+        "algo_oid": SIG_ALGO_OIDS.get(str(cert.get("algorithm") or "").strip().lower()),
         "blocklisted": blocklist or toBool(cert.get("cscb_listed")),
         "reason": cert.get("cscb_reason") or cert.get("reason"),
         "time": ts(cert.get("time_stamp")),
@@ -533,6 +568,8 @@ def normCert(cert: dict, blocklist: bool = False) -> dict | None:
 
     if not (retn["sha256"] or retn["sha1"] or retn["md5"] or retn["serial"]):
         return None
+    # The algorithm name is only kept as node data when it has no known OID for :algo.
+    retn["data"] = nodeData(algorithm=None if retn["algo_oid"] else retn["algo"])
     return retn
 
 
@@ -953,6 +990,7 @@ def emptySample() -> dict:
         "notes": [],
         "comments": [],
         "attrs": [],
+        "data": {},
     }
 
 
@@ -1085,6 +1123,19 @@ def normSample(data: dict) -> dict | None:
     # Unpackers list the sample itself alongside the files they unpacked.
     for scan in retn["scans"]:
         scan["children"] = [c for c in scan["children"] if c["sha256"] != retn["sha256"]]
+        scan["data"] = nodeData(score=scan.get("score"))
+
+    # Counters and links with no prop, saved as node data (see slib.abusech.model setData()).
+    mail = intel.get("mail") if isinstance(intel, dict) else None
+    download = data.get("urlhaus_download")
+    retn["data"] = nodeData(
+        downloads=toInt(intel.get("downloads")) if isinstance(intel, dict) else None,
+        uploads=toInt(intel.get("uploads")) if isinstance(intel, dict) else None,
+        mail={str(k): toInt(v) for k, v in mail.items()} if isinstance(mail, dict) else None,
+        sightings=toInt(data.get("sightings")),
+        url_count=toInt(data.get("url_count")),
+        download=download if isinstance(download, str) and "://" in download else None,
+    )
 
     retn["comments"] = normComments(data.get("comments"))
     comment = data.get("comment")
@@ -1248,6 +1299,7 @@ def normYaraifyFile(data: dict) -> dict | None:
 
     sample["unpacked"] = unpacked
     sample["tasks"] = [t["task_id"] for t in tasks if t["task_id"]]
+    sample["data"] = dict(sample["data"], **nodeData(tasks=sample["tasks"]))
     return sample
 
 
@@ -1316,6 +1368,10 @@ def normUrl(data: dict) -> dict | None:
         "reference": data.get("urlhaus_reference") or data.get("urlhaus_link"),
         "blacklists": normBlacklists(data.get("blacklists")),
         "payloads": payloads,
+        "data": nodeData(
+            id=str(data.get("id") or data.get("url_id") or "") or None,
+            takedown=toInt(data.get("takedown_time_seconds")),
+        ),
     }
 
 
@@ -1337,6 +1393,7 @@ def normUrlhausHost(data: dict) -> dict | None:
         "reference": data.get("urlhaus_reference"),
         "blacklists": normBlacklists(data.get("blacklists")),
         "urls": normUrls(data.get("urls")),
+        "data": nodeData(url_count=toInt(data.get("url_count"))),
     }
 
 
@@ -1485,6 +1542,15 @@ def normIoc(data: dict) -> dict | None:
         "obs": obs,
         "pattern": stixPattern(ioc_type, valu, obs),
         "samples": samples,
+        "data": nodeData(
+            ioc_type_desc=data.get("ioc_type_desc"),
+            sightings=toInt(data.get("sightings")),
+            credits=[
+                {"from": c.get("credits_from"), "amount": toInt(c.get("credits_amount"))}
+                for c in lst(data.get("credits"))
+                if isinstance(c, dict)
+            ],
+        ),
     }
 
 
