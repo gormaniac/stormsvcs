@@ -14,8 +14,8 @@ import synapse.lib.cell as s_cell
 import synapse.lib.coro as s_coro
 import synapse.telepath as s_telepath
 import yara_x
-from stormlibpp import utils
 from stormlibpp.node import NodeTuple, StormNode
+from stormlibpp.svc import SvcError, safeJoin
 from stormlibpp.telepath import BoolRetn, ListRetn, TelepathRetn
 
 from .api import YaraApi
@@ -27,6 +27,9 @@ RULE_FORM = "it:app:yara:rule"
 
 AXON_TIMEOUT = 10
 """The number of seconds to wait for the Axon connection before a scan fails."""
+
+FETCH_TIMEOUT = 300
+"""The default number of seconds pulling one file from the Axon may take (``fetch_timeout``)."""
 
 SCAN_TIMEOUT = 60
 """The default number of seconds a single rule may spend scanning a file (``scan_timeout``)."""
@@ -44,6 +47,41 @@ def scanBytes(rules: yara_x.Rules, byts: bytes, timeout: int) -> bool:
     return bool(scanner.scan(byts).matching_rules)
 
 
+def ruleDirPath(dirn: str, rule_dir: str) -> str:
+    """The absolute path of the ``rule_dir`` config value, which must be inside ``dirn``.
+
+    ``rule_dir`` must be a relative path (ex. ``rules/`` or ``yara/rules``) with no ``..``
+    components, and must resolve (following symlinks) to a directory strictly below ``dirn``.
+
+    Raises
+    ------
+    synapse.exc.BadConfValu
+        If ``rule_dir`` is absolute, has a ``..`` component, or is otherwise unsafe.
+    """
+
+    def bad(why: str) -> s_exc.BadConfValu:
+        return s_exc.BadConfValu(
+            name="rule_dir",
+            valu=rule_dir,
+            mesg=f"Invalid rule_dir {rule_dir!r}: {why} It must be a relative path inside "
+            "the service's storage directory.",
+        )
+
+    if not isinstance(rule_dir, str) or not rule_dir.strip():
+        raise bad("it's empty.")
+    if os.path.isabs(rule_dir) or rule_dir.startswith("~"):
+        raise bad("absolute paths are not allowed.")
+    parts = [part for part in rule_dir.replace("\\", "/").split("/") if part not in ("", ".")]
+    if ".." in rule_dir.replace("\\", "/").split("/"):
+        raise bad("'..' is not allowed.")
+    if not parts:
+        raise bad("it doesn't name a directory.")
+    try:
+        return str(safeJoin(dirn, *parts))
+    except SvcError as err:
+        raise bad(str(err)) from None
+
+
 def isRuleId(rule_id: str) -> bool:
     """Whether ``rule_id`` is a valid ``it:app:yara:rule`` guid.
 
@@ -52,6 +90,10 @@ def isRuleId(rule_id: str) -> bool:
     """
 
     return isinstance(rule_id, str) and s_common.isguid(rule_id)
+
+
+class FetchTimeout(Exception):
+    """Pulling a file from the Axon took longer than ``fetch_timeout``."""
 
 
 class YaraMatch(TypedDict):
@@ -317,9 +359,9 @@ class YaraSvc(s_cell.Cell):
         },
         "rule_dir": {
             "type": "string",
-            "description": "The directory that compiled Yara rules are saved in. "
-            "A relative path is relative to the Cell's 'dirn' path, an absolute path is "
-            "used as is.",
+            "description": "The directory that compiled Yara rules are saved in, relative "
+            "to the Cell's 'dirn' path. It must stay inside 'dirn': the service refuses to "
+            "start if it's an absolute path or has a '..' component.",
             "default": "rules/",
         },
         "max_size": {
@@ -329,6 +371,14 @@ class YaraSvc(s_cell.Cell):
             "Axon to scan. Larger files are not scanned. No limit if unset. The whole file "
             "is held in memory while it's scanned, so set this to bound the service's memory "
             "use.",
+        },
+        "fetch_timeout": {
+            "type": "integer",
+            "minimum": 1,
+            "default": FETCH_TIMEOUT,
+            "description": "The number of seconds pulling one file from the Axon (the size "
+            "check and the whole download) may take before the scan of that file is "
+            "abandoned and reported as an error.",
         },
         "scan_timeout": {
             "type": "integer",
@@ -344,7 +394,8 @@ class YaraSvc(s_cell.Cell):
         self.axonurl = self.conf.get("axon_url")
         self.maxsize = self.conf.get("max_size")
         self.scantimeout = self.conf.get("scan_timeout")
-        self.rules = YaraRules(utils.absjoin(self.dirn, self.conf.get("rule_dir")))
+        self.fetchtimeout = self.conf.get("fetch_timeout")
+        self.rules = YaraRules(ruleDirPath(self.dirn, self.conf.get("rule_dir")))
 
         # One Telepath client for every scan, it reconnects on its own if the Axon goes away.
         self.axon: s_telepath.Client | None = None
@@ -368,7 +419,9 @@ class YaraSvc(s_cell.Cell):
             If the service has no ``axon_url``, ``sha256`` is not a sha256 hex string,
             or the file is larger than ``max_size``.
         TimeoutError
-            If the Axon can't be reached.
+            If the Axon can't be reached within ``AXON_TIMEOUT``.
+        FetchTimeout
+            If the size check and download take longer than ``fetch_timeout``.
         """
 
         if self.axon is None:
@@ -382,6 +435,14 @@ class YaraSvc(s_cell.Cell):
             raise s_exc.BadArg(mesg=f"Invalid sha256: {sha256!r}") from None
 
         axon = await self.axon.proxy(timeout=AXON_TIMEOUT)
+
+        try:
+            return await asyncio.wait_for(self._download(axon, shabyts), timeout=self.fetchtimeout)
+        except TimeoutError:
+            raise FetchTimeout() from None
+
+    async def _download(self, axon, shabyts: bytes) -> bytes | None:
+        """Check the size of, then download, a file from the Axon (see ``_getBytes``)."""
 
         if self.maxsize is not None:
             size = await axon.size(shabyts)
@@ -419,6 +480,14 @@ class YaraSvc(s_cell.Cell):
             file_bytes = await self._getBytes(file_sha256)
         except asyncio.CancelledError:  # pragma: no cover
             raise
+        except FetchTimeout:
+            yield MatchRetn(
+                status=False,
+                mesg=f"Pulling file:bytes:sha256={file_sha256} from the Axon took longer than "
+                f"{self.fetchtimeout} seconds (fetch_timeout).",
+                data=None,
+            )
+            return
         except TimeoutError:
             yield MatchRetn(
                 status=False,

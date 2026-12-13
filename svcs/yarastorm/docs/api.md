@@ -178,7 +178,7 @@ The number of rules that loaded (the ones scans use), read from disk on every ca
 matchFile(file_sha256: str) -> AsyncGenerator[MatchRetn]
 ```
 
-A generator. Pulls the file from the Axon, then brings the in-memory rules in line with the
+A generator. Pulls the file from the Axon (the size check and download bounded by `fetch_timeout`), then brings the in-memory rules in line with the
 rule files in `rule_dir` (see [Internals](internals.md#yararules)), yields one `status=false`
 result per rule file that can't be loaded, then one `MatchRetn` per loaded rule. Each rule's scan
 runs in a worker thread (off the event loop) with a `scan_timeout` second yara-x timeout. Never

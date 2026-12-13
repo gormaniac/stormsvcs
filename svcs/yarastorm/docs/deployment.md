@@ -38,8 +38,9 @@ The service-specific options, from `YaraSvc.confdefs` in {src}`svcs/yarastorm/sr
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `axon_url` | string | unset | Telepath URL of the Axon that file bytes are pulled from. Unset: the service starts and logs a warning, and every scan returns `The yarastorm service has no axon_url configured.` |
-| `rule_dir` | string | `rules/` | Directory the compiled rules are saved in. A relative path is joined to the cell's `dirn` (so `/vertex/storage/rules/` in the image); an absolute path is used as is. Created on startup if missing. |
+| `rule_dir` | string | `rules/` | Directory the compiled rules are saved in. A path relative to the cell's `dirn` (so `/vertex/storage/rules/` in the image). It must resolve (following symlinks) to a directory inside `dirn`: an absolute path, a `..` component, or a symlink out of `dirn` makes the service refuse to start with `BadConfValu` (`Invalid rule_dir '<valu>': ...`). Created on startup if missing. |
 | `max_size` | integer, `minimum: 1` | unset | Largest file, in bytes, the service pulls from the Axon. A larger file isn't scanned and the scan returns an error for it. Unset means no limit. |
+| `fetch_timeout` | integer, `minimum: 1` | `300` | Seconds pulling one file from the Axon may take, covering the `max_size` check and the whole download (connecting to the Axon is bounded separately, by `AXON_TIMEOUT`, 10 seconds). A pull that takes longer is abandoned and the scan returns an error for that file. |
 | `scan_timeout` | integer, `minimum: 1` | `60` | Seconds one rule may spend scanning one file (yara-x's scanner timeout). A scan that runs longer is abandoned and reported as an error for that rule; the other rules still run. |
 
 ### Memory and CPU
@@ -75,6 +76,7 @@ Values are parsed as YAML, so `SYN_YARASVC_MAX_SIZE=52428800` is an integer.
 | `SYN_YARASVC_AXON_URL` | `axon_url` |
 | `SYN_YARASVC_RULE_DIR` | `rule_dir` |
 | `SYN_YARASVC_MAX_SIZE` | `max_size` |
+| `SYN_YARASVC_FETCH_TIMEOUT` | `fetch_timeout` |
 | `SYN_YARASVC_SCAN_TIMEOUT` | `scan_timeout` |
 | `SYN_YARASVC_DMON_LISTEN` | `dmon:listen` |
 | `SYN_YARASVC_HTTPS_PORT` | `https:port` |
@@ -201,7 +203,9 @@ Otherwise enable, disable and sync fail with
 | `node.prop.set.it:app:yara:rule.enabled` | `slib.yara.enable` / `slib.yara.disable`. |
 | `node.add.it:app:yara:match`, `node.prop.set.it:app:yara:match`, `node.edge.add.seen`, `node.add.meta:source`, `node.prop.set.meta:source.name` | `slib.yara.scan` writing matches. All five are needed, even when the `meta:source` and the match already exist. |
 
-`slib.yara.check` and `slib.yara.scan` don't need `slib.yara.admin`.
+`slib.yara.check` and `slib.yara.scan` don't need `slib.yara.admin`. Removing rules (`slib.yara.disable`,
+and `slib.yara.sync` removing rule files) needs `slib.yara.admin` like adding them, on both the
+Cortex and the service: there is no separate delete permission.
 
 For the match's `.seen` Synapse checks `node.prop.set.it:app:yara:match..seen` (or
 `node.prop.set` with the full prop `it:app:yara:match.seen`), and for `:version`

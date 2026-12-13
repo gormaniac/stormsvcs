@@ -1,5 +1,6 @@
 """Pytests for yarastorm."""
 
+import asyncio
 import hashlib
 import io
 import os
@@ -581,6 +582,50 @@ class TestYaraStorm(s_tests.SynTest):
 
                 svc.maxsize = 100
                 self.eq(b"0123456789", await svc._getBytes(sha256.hex()))
+
+    async def test_rule_dir_confined(self):
+        # rule_dir must stay inside the cell's dirn: absolute paths and '..' are refused.
+        for bad in ("/tmp/yararules", "../rules", "rules/../../x", "a/../b", "..", "", ".", "~/r"):
+            with self.raises(s_exc.BadConfValu):
+                async with self.getTestCell(YaraSvc, conf={"rule_dir": bad}):
+                    pass
+
+        with self.getTestDir() as dirn:
+            outside = os.path.join(dirn, "outside")
+            os.makedirs(outside)
+            celldir = os.path.join(dirn, "cell")
+            os.makedirs(celldir)
+            os.symlink(outside, os.path.join(celldir, "link"))
+            with self.raises(s_exc.BadConfValu):
+                async with self.getTestCell(YaraSvc, dirn=celldir, conf={"rule_dir": "link"}):
+                    pass
+
+        async with self.getTestCell(YaraSvc, conf={"rule_dir": "./yara/rules/"}) as svc:
+            self.eq(os.path.join(os.path.realpath(svc.dirn), "yara", "rules"), svc.rules.ruledir)
+            self.true(os.path.isdir(svc.rules.ruledir))
+
+    async def test_fetch_timeout(self):
+        async with self.getTestAxon() as axon:
+            _, sha256 = await axon.put(b"0123456789")
+            conf = {"axon_url": axon.getLocalUrl(), "fetch_timeout": 1}
+            async with self.getTestCell(YaraSvc, conf=conf) as svc:
+                self.eq(1, svc.fetchtimeout)
+
+                async def hang(*args, **kwargs):
+                    await asyncio.sleep(30)
+
+                with mock.patch.object(svc, "_download", hang):
+                    retns = [r async for r in svc.matchFile(sha256.hex())]
+                self.len(1, retns)
+                self.false(retns[0]["status"])
+                self.none(retns[0]["data"])
+                self.isin("took longer than 1 seconds (fetch_timeout)", retns[0]["mesg"])
+
+                # Without the hang the same file is pulled fine.
+                self.eq(b"0123456789", await svc._getBytes(sha256.hex()))
+
+        async with self.getTestCell(YaraSvc) as svc:
+            self.eq(y_svc.FETCH_TIMEOUT, svc.fetchtimeout)
 
     async def test_svc_rule_validation(self):
         async with self.getTestCell(YaraSvc) as svc:
