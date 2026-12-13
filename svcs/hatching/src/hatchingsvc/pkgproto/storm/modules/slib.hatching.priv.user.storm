@@ -68,32 +68,15 @@ function resources() { return($svc.resources(apikey=$userKey())) }
 function geolocations() { return($svc.geolocations(apikey=$userKey())) }
 function stats() { return($svc.stats(apikey=$userKey())) }
 
-// Downloads into the Axon. Each returns {"status", "mesg", "data": {"sha256", "size"}}.
+// Downloads into the Axon. The service saves each to the Axon itself (its axon:url), so the
+// bytes never pass through Storm. Each returns {"status", "mesg", "data": {"sha256", "size"}}.
 
-function _bytes(genr) {
-    for $retn in $genr {
-        if (not $retn.status) { $lib.raise(HatchingError, $retn.mesg) }
-        emit $retn.data
-    }
-}
-
-function _upload(genr) {
-    try {
-        ($size, $sha256) = $lib.axon.upload($_bytes($genr))
-    } catch HatchingError as err {
-        return(({"status": false, "mesg": $err.mesg, "data": null}))
-    }
-    return(({"status": true, "mesg": "", "data": {"sha256": $sha256, "size": $size}}))
-}
-
-function downloadSample(sample) {
-    return($_upload($svc.downloadSample($sample, apikey=$userKey())))
-}
+function downloadSample(sample) { return($svc.downloadSample($sample, apikey=$userKey())) }
 
 function downloadTaskFile(sample, task, name) {
-    return($_upload($svc.downloadTaskFile($sample, $task, $name, apikey=$userKey())))
+    return($svc.downloadTaskFile($sample, $task, $name, apikey=$userKey()))
 }
 
 function downloadArchive(sample, fmt=tar) {
-    return($_upload($svc.downloadArchive($sample, fmt=$fmt, apikey=$userKey())))
+    return($svc.downloadArchive($sample, fmt=$fmt, apikey=$userKey()))
 }

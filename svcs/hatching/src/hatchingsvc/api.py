@@ -33,10 +33,11 @@ class HatchingCellApi(RetnApi, s_cell.CellApi, s_stormsvc.StormSvc):
         "setProfile",
         "magicLink",
         "submitUrl",
-        "submitFileInit",
-        "submitFileChunk",
         "submitFile",
         "importSample",
+        "downloadSample",
+        "downloadTaskFile",
+        "downloadArchive",
         "wait",
         # Reports and modeling
         "overview",
@@ -79,9 +80,6 @@ class HatchingCellApi(RetnApi, s_cell.CellApi, s_stormsvc.StormSvc):
     GENR_METHS = (
         "sampleEvents",
         "kernelReport",
-        "downloadSample",
-        "downloadTaskFile",
-        "downloadArchive",
     )
 
     # Errors returned to Storm with their own message. Bad input (ValueError, TypeError) is

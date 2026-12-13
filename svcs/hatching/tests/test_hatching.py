@@ -1,7 +1,6 @@
 """Pytests for the slib.hatching service's Python code (HatchingSvc, its Telepath API, and norm)."""
 
 import asyncio
-import contextlib
 import copy
 import datetime
 import os
@@ -647,13 +646,12 @@ class TestHatchingSvc(s_tests.SynTest):
 
                 orig = svc.downloadSample
 
-                async def boomgenr(*args, **kwargs):
+                async def boomdl(*args, **kwargs):
                     raise KeyError("x")
-                    yield b""  # pragma: no cover
 
-                svc.downloadSample = boomgenr
-                items = [r async for r in prox.downloadSample(ft.SAMPLE_ID)]
-                assert len(items) == 1 and items[0]["mesg"] == "Unexpected error: KeyError: 'x'"
+                svc.downloadSample = boomdl
+                retn = await prox.downloadSample(ft.SAMPLE_ID)
+                assert retn["mesg"] == "Unexpected error: KeyError: 'x'"
                 svc.downloadSample = orig
 
                 assert (await prox.maxSize())["data"] == 104857600
@@ -708,11 +706,9 @@ class TestHatchingSvc(s_tests.SynTest):
 
     async def test_submit(self):
         async with hatchingSvc(self) as (core, svc, fake):
-            upload = await svc.submitFileInit()
-            assert await svc.submitFileChunk(upload, b"MZ") == 2
-            assert await svc.submitFileChunk(upload, b" chunks") == 9
+            (_, sha256) = await self.axon.put(b"MZ chunks")
             sample = await svc.submitFile(
-                upload,
+                sha256.hex().upper(),
                 "a.exe",
                 password="infected",
                 profiles=["win10-internet:a.exe", {"profile": "w7"}],
@@ -723,7 +719,6 @@ class TestHatchingSvc(s_tests.SynTest):
             assert sample["filename"] == "a.exe"
             req = fake.last("post", "/samples")
             assert req["files"]["file"] == ("a.exe", b"MZ chunks")
-            assert req["form"]["_json"]
             import json
 
             assert json.loads(req["form"]["_json"]) == {
@@ -735,26 +730,19 @@ class TestHatchingSvc(s_tests.SynTest):
                 "defaults": {"timeout": 60, "network": "drop"},
             }
 
-            # An upload is gone once it's submitted.
-            assert not svc.uploads
+            # The file is read from the Axon by the service, so one it doesn't have fails.
+            count = len(fake.requests)
             with self.raises(HatchingApiError) as cm:
-                await svc.submitFile(upload, "again")
-            assert "doesn't exist" in cm.exception.mesg
-            with self.raises(HatchingApiError):
-                await svc.submitFileChunk(upload, b"x")
-
-            with self.raises(HatchingApiError):
-                await svc.submitFile(await svc.submitFileInit(), "empty")
-
-            # Uploads are dropped once idle for too long, or when too many are open.
-            stale = await svc.submitFileInit()
-            svc.uploads[stale]["time"] -= 7200
-            fresh = await svc.submitFileInit()
-            assert stale not in svc.uploads and fresh in svc.uploads
-            for _ in range(20):
-                await svc.submitFileInit()
-            assert len(svc.uploads) == 16 and fresh not in svc.uploads
-            svc.uploads.clear()
+                await svc.submitFile("b" * 64, "missing")
+            assert "The Axon doesn't have" in cm.exception.mesg
+            with self.raises(HatchingApiError) as cm:
+                await svc.submitFile("nothex", "bad")
+            assert "Invalid SHA256" in cm.exception.mesg
+            (_, empty) = await self.axon.put(b"")
+            with self.raises(HatchingApiError) as cm:
+                await svc.submitFile(empty.hex(), "empty")
+            assert "empty" in cm.exception.mesg
+            assert len(fake.requests) == count
 
             sample = await svc.submitUrl("http://example.com/a.exe", fetch=True, interactive=True)
             assert sample["kind"] == "fetch" and sample["status"] == "static_analysis"
@@ -785,14 +773,59 @@ class TestHatchingSvc(s_tests.SynTest):
 
     async def test_submit_maxsize(self):
         async with hatchingSvc(self, conf={"hatching:maxsize": 4}) as (core, svc, fake):
-            upload = await svc.submitFileInit()
-            await svc.submitFileChunk(upload, b"123")
+            (_, sha256) = await self.axon.put(b"12345")
+            count = len(fake.requests)
             with self.raises(HatchingApiError) as cm:
-                await svc.submitFileChunk(upload, b"45")
+                await svc.submitFile(sha256.hex(), "big")
+            assert "more than the max of 4 bytes" in cm.exception.mesg
+            assert len(fake.requests) == count and not os.listdir(svc.uploaddir)
+            with self.raises(HatchingApiError) as cm:
+                await svc.downloadSample(ft.SAMPLE_ID)
             assert "larger than the max" in cm.exception.mesg
-            assert upload not in svc.uploads
-            with self.raises(HatchingApiError):
-                [c async for c in svc.downloadSample(ft.SAMPLE_ID)]
+            # A download that's too big isn't saved to the Axon.
+            assert not await self.axon.has(bytes.fromhex(ft.SAMPLE_SHA256))
+
+    async def test_no_axon(self):
+        # Without axon:url, submitting files and downloads fail with a clear error, before
+        # anything is sent to Triage.
+        async with hatchingSvc(self, axon=False) as (core, svc, fake):
+            assert svc.axon is None
+            (_, sha256) = await self.axon.put(b"MZ")
+            count = len(fake.requests)
+            for coro in (
+                svc.submitFile(sha256.hex(), "a.exe"),
+                svc.downloadSample(ft.SAMPLE_ID),
+                svc.downloadTaskFile(ft.SAMPLE_ID, "behavioral1", "dump.pcap"),
+                svc.downloadArchive(ft.SAMPLE_ID),
+            ):
+                with self.raises(HatchingApiError) as cm:
+                    await coro
+                assert "no axon:url configured" in cm.exception.mesg
+            assert not [r for r in fake.requests[count:] if r["method"].lower() == "post"]
+            # URLs don't need the Axon.
+            assert (await svc.submitUrl("http://example.com/"))["kind"] == "url"
+
+    async def test_axon_timeouts(self):
+        async with hatchingSvc(self, conf={"hatching:axon:timeout": 1}) as (core, svc, fake):
+            (_, sha256) = await self.axon.put(b"MZ slow")
+
+            async def slow(*args, **kwargs):
+                await asyncio.sleep(10)
+
+            orig = svc._fetch
+            svc._fetch = slow
+            with self.raises(HatchingApiError) as cm:
+                await svc.submitFile(sha256.hex(), "slow.exe")
+            assert "hatching:axon:timeout" in cm.exception.mesg
+            svc._fetch = orig
+
+            async def noconn(*args, **kwargs):
+                raise TimeoutError()
+
+            svc.axon.proxy = noconn
+            with self.raises(HatchingApiError) as cm:
+                await svc.downloadSample(ft.SAMPLE_ID)
+            assert "Unable to connect to the Axon within 30 seconds" in cm.exception.mesg
 
     async def test_wait_and_events(self):
         async with hatchingSvc(self) as (core, svc, fake):
@@ -868,23 +901,23 @@ class TestHatchingSvc(s_tests.SynTest):
 
     async def test_downloads(self):
         async with hatchingSvc(self) as (core, svc, fake):
-            assert (
-                b"".join([c async for c in svc.downloadSample(ft.SAMPLE_SHA256)]) == ft.SAMPLE_BYTES
+            # The service saves downloads to the Axon itself, returning their hash and size.
+            info = await svc.downloadSample(ft.SAMPLE_SHA256)
+            assert info == {"sha256": ft.SAMPLE_SHA256, "size": len(ft.SAMPLE_BYTES)}
+            assert b"".join([b async for b in self.axon.get(bytes.fromhex(info["sha256"]))]) == (
+                ft.SAMPLE_BYTES
             )
-            byts = b"".join(
-                [c async for c in svc.downloadTaskFile(ft.SAMPLE_ID, "behavioral1", "dump.pcap")]
-            )
+            info = await svc.downloadTaskFile(ft.SAMPLE_ID, "behavioral1", "dump.pcap")
+            assert info["size"] == len(ft.PCAP_BYTES)
+            byts = b"".join([b async for b in self.axon.get(bytes.fromhex(info["sha256"]))])
             assert byts == ft.PCAP_BYTES
-            byts = b"".join([c async for c in svc.downloadArchive(ft.SAMPLE_ID, fmt="zip")])
+            info = await svc.downloadArchive(ft.SAMPLE_ID, fmt="zip")
+            byts = b"".join([b async for b in self.axon.get(bytes.fromhex(info["sha256"]))])
             assert byts[:2] == b"PK"
 
             async with svc.getLocalProxy() as prox:
-                items = [
-                    r async for r in prox.downloadTaskFile(ft.SAMPLE_ID, "behavioral1", "nope")
-                ]
-                assert (
-                    len(items) == 1 and not items[0]["status"] and "NOT_FOUND" in items[0]["mesg"]
-                )
+                retn = await prox.downloadTaskFile(ft.SAMPLE_ID, "behavioral1", "nope")
+                assert not retn["status"] and "NOT_FOUND" in retn["mesg"]
 
     async def test_profiles_rules_users(self):
         async with hatchingSvc(self) as (core, svc, fake):
@@ -985,74 +1018,26 @@ class TestHatchingSvc(s_tests.SynTest):
 
     async def test_submit_spools_to_disk(self):
         async with hatchingSvc(self) as (core, svc, fake):
-            # An upload's chunks are written to a file, not held in memory, and the file is
-            # deleted once it's submitted (or fails to be).
-            upload = await svc.submitFileInit()
-            path = svc.uploads[upload]["path"]
-            assert os.path.dirname(path) == svc.uploaddir
-            await svc.submitFileChunk(upload, b"MZ on disk")
-            with open(path, "rb") as fd:
-                assert fd.read() == b"MZ on disk"
-            await svc.submitFile(upload, "disk.exe")
+            # The file is saved from the Axon to the service's storage, then deleted once it's
+            # submitted (or fails to be).
+            (_, sha256) = await self.axon.put(b"MZ on disk")
+            await svc.submitFile(sha256.hex(), "disk.exe")
             assert fake.last("post", "/samples")["files"]["file"] == ("disk.exe", b"MZ on disk")
-            assert not os.path.exists(path)
+            assert not os.listdir(svc.uploaddir)
 
-            upload = await svc.submitFileInit()
-            path = svc.uploads[upload]["path"]
-            await svc.submitFileChunk(upload, b"MZ")
+            fake.apikey = "rotated"
+            with self.raises(HatchingApiError):
+                await svc.submitFile(sha256.hex(), "a.exe")
+            fake.apikey = ft.APIKEY
+            assert not os.listdir(svc.uploaddir)
+
+            # A bad option fails before the file is read.
             with self.raises(HatchingApiError) as cm:
-                await svc.submitFile(upload, "a.exe", timeout=4000)
+                await svc.submitFile(sha256.hex(), "a.exe", timeout=4000)
             assert "between 1 and" in cm.exception.mesg
-            assert not os.path.exists(path) and upload not in svc.uploads
-
-            # Empty, expired, and evicted uploads are deleted too.
-            empty = await svc.submitFileInit()
-            path = svc.uploads[empty]["path"]
-            with self.raises(HatchingApiError):
-                await svc.submitFile(empty, "empty")
-            assert not os.path.exists(path)
-            stale = await svc.submitFileInit()
-            path = svc.uploads[stale]["path"]
-            svc.uploads[stale]["time"] -= 7200
-            await svc.submitFileInit()
-            assert not os.path.exists(path)
-            for _ in range(20):
-                await svc.submitFileInit()
-            assert len(os.listdir(svc.uploaddir)) == len(svc.uploads) == 16
-
-        async with hatchingSvc(self, conf={"hatching:maxsize": 4}) as (core, svc, fake):
-            upload = await svc.submitFileInit()
-            path = svc.uploads[upload]["path"]
-            with self.raises(HatchingApiError):
-                await svc.submitFileChunk(upload, b"12345")
-            assert not os.path.exists(path)
-
-    async def test_upload_races(self):
-        async with hatchingSvc(self) as (core, svc, fake):
-            # A submit that runs alongside the last chunk's call still sends the whole file: the
-            # chunk is on disk before anything else for the upload can run.
-            upload = await svc.submitFileInit()
-            await svc.submitFileChunk(upload, b"MZ first ")
-            await asyncio.gather(
-                svc.submitFileChunk(upload, b"second"), svc.submitFile(upload, "race.exe")
-            )
-            assert fake.last("post", "/samples")["files"]["file"] == (
-                "race.exe",
-                b"MZ first second",
-            )
-
-            # A cancelled upload start leaves no spool file that isn't tracked.
-            task = asyncio.create_task(svc.submitFileInit())
-            await asyncio.sleep(0)
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-            await asyncio.sleep(0.2)
-            tracked = {os.path.basename(i["path"]) for i in svc.uploads.values()}
-            assert set(os.listdir(svc.uploaddir)) == tracked
 
     async def test_upload_leftovers(self):
-        # Uploads a previous run left behind are deleted when the service starts.
+        # Files a previous run left behind are deleted when the service starts.
         with self.getTestDir() as dirn:
             leftover = os.path.join(dirn, "tmp", "uploads", "old")
             os.makedirs(os.path.dirname(leftover))
@@ -1060,11 +1045,6 @@ class TestHatchingSvc(s_tests.SynTest):
                 fd.write(b"old")
             async with await svc_mod.HatchingSvc.anit(dirn) as svc:
                 assert not os.path.exists(leftover) and os.path.isdir(svc.uploaddir)
-                upload = await svc.submitFileInit()
-                path = svc.uploads[upload]["path"]
-                assert os.path.exists(path)
-            # And the open ones when it stops.
-            assert not os.path.exists(path)
 
 
 class TestErrorPaths(s_tests.SynTest):

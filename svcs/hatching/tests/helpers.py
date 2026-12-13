@@ -25,13 +25,27 @@ class FakeTriage(ft.FakeTriage):
 
 
 @contextlib.asynccontextmanager
-async def hatchingSvc(test, apikey: str | None = ft.APIKEY, conf: dict | None = None):
-    """Yield (core, svc, fake) - a Cortex with slib.hatching added, pointed at a FakeTriage."""
+async def hatchingSvc(
+    test, apikey: str | None = ft.APIKEY, conf: dict | None = None, axon: bool = True
+):
+    """Yield (core, svc, fake) - a Cortex with slib.hatching added, pointed at a FakeTriage.
+
+    The Cortex and the service share a test Axon (the service's ``axon:url``), set as
+    ``test.axon``. With ``axon=False`` the service has no ``axon:url``.
+    """
 
     from hatchingsvc import HatchingSvc
 
-    async with FakeTriage() as fake:
+    async with FakeTriage() as fake, test.getTestAxon() as testaxon:
+        test.axon = testaxon
         sconf = {"hatching:url": fake.url, "hatching:apikey": apikey}
+        if axon:
+            sconf["axon:url"] = testaxon.getLocalUrl()
         sconf.update(conf or {})
-        async with test.getTestCoreProxSvc(HatchingSvc, ssvc_conf=sconf) as (core, prox, svc):
+        core_conf = {"axon": testaxon.getLocalUrl()}
+        async with test.getTestCoreProxSvc(HatchingSvc, ssvc_conf=sconf, core_conf=core_conf) as (
+            core,
+            prox,
+            svc,
+        ):
             yield core, svc, fake

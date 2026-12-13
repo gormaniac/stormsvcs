@@ -47,6 +47,8 @@ The service's own options (`HatchingSvc.confdefs` in {src}`svcs/hatching/src/hat
 | `hatching:api_path` | string | `/api` | The path the versioned (`/v0`, `/v1`) endpoints live under. Requests go to `<hatching:url><hatching:api_path>/v0/...`. Use `""` for an API root like `https://api.tria.ge`. |
 | `hatching:timeout` | number | `60` | Seconds before a single API request times out. Streaming requests (downloads, sample events, kernel logs) only use it as the connect timeout. |
 | `hatching:maxsize` | integer | `104857600` (100 MiB) | The largest file, in bytes, the service submits or downloads. |
+| `axon:url` | string | none | The Telepath URL of the Cortex's Axon. The service reads files to submit from it, and saves downloads to it. Submitting files and downloads fail without it (see [The Axon](#the-axon)). |
+| `hatching:axon:timeout` | integer | `900` | Seconds before reading a file from the Axon, or saving a download to it, is stopped. |
 
 Options can be set in `/vertex/storage/cell.yaml`, or with environment variables. Synapse maps an
 option to `SYN_<CELL CLASS>_<OPTION>`, with the class name uppercased and `:` replaced by `_`,
@@ -59,11 +61,32 @@ and parses the value as YAML:
 | `hatching:api_path` | `SYN_HATCHINGSVC_HATCHING_API_PATH` |
 | `hatching:timeout` | `SYN_HATCHINGSVC_HATCHING_TIMEOUT` |
 | `hatching:maxsize` | `SYN_HATCHINGSVC_HATCHING_MAXSIZE` |
+| `axon:url` | `SYN_HATCHINGSVC_AXON_URL` |
+| `hatching:axon:timeout` | `SYN_HATCHINGSVC_HATCHING_AXON_TIMEOUT` |
 
 The standard Synapse Cell options apply too, ex. `SYN_HATCHINGSVC_AUTH_PASSWD` (bootstraps the
 root user's password), `SYN_HATCHINGSVC_DMON_LISTEN`, or the `aha:*` options for an AHA
 deployment. See the
 [Synapse devops guide](https://synapse.docs.vertex.link/en/latest/synapse/devopsguide.html).
+
+## The Axon
+
+The service talks to the Cortex's Axon itself, so file bytes never pass through Storm or a
+single large Telepath call:
+
+- `slib.hatching.submit` of a `file:bytes` passes only its `:sha256`. The service checks the
+  file's size in the Axon against `hatching:maxsize`, saves it to `tmp/uploads/`, submits it,
+  and deletes it.
+- `slib.hatching.download` (samples, task files, pcaps, dropped files, archives): the service
+  streams each file from Triage into the Axon and returns its SHA256 and size, which Storm
+  models as a `file:bytes`.
+
+Set `axon:url` to a Telepath URL of the same Axon the Cortex uses, for a user that can read and
+write it, ex. `aha://axon...` or `tcp://user:passwd@axon:27492/`. One Telepath client is opened
+when the service starts and reconnects on its own. Connecting waits up to 30 seconds, and a
+whole transfer is bounded by `hatching:axon:timeout`. Without `axon:url`, file submissions and
+downloads fail with `The slib.hatching service has no axon:url configured, ...`; URL submissions
+and everything else still work.
 
 pyhatching's HTTP session is created with `trust_env=True`, so the service honors the standard
 `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` environment variables.
@@ -105,12 +128,11 @@ Everything lives in the storage volume, `/vertex/storage`:
 | --- | --- |
 | `cell.yaml`, `cell.guid`, `slabs/`, ... | The standard Cell files: config, auth, and the Cell's LMDB slab. |
 | The `slib:hatching` safe key-value store (in the Cell's slab) | The service-wide API key (`apikey`). |
-| `tmp/uploads/` | File uploads in progress (`slib.hatching.submit` of a `file:bytes`), one file per upload, named by a random guid. |
+| `tmp/uploads/` | Files being submitted (`slib.hatching.submit` of a `file:bytes`), read from the Axon, one per submission, named by a random guid. |
 
-`tmp/uploads/` is emptied every time the service starts. An upload is deleted once it's submitted
-(whether the submission worked or not), when it's been idle for an hour, when it would exceed
-`hatching:maxsize`, or when it's the oldest of more than 16 open uploads. Leave room in the volume
-for 16 files of `hatching:maxsize` bytes.
+`tmp/uploads/` is emptied every time the service starts. A file is deleted once its submission
+finishes (whether it worked or not). Leave room in the volume for a `hatching:maxsize` file per
+concurrent submission.
 
 The Cortex side of the service keeps its state in the Cortex:
 
@@ -128,7 +150,8 @@ exist yet, so adding the service again keeps an existing tag configuration.
 ## Network egress
 
 The service needs outbound HTTPS to the `hatching:url` host (ex. `tria.ge` or
-`private.tria.ge`), directly or through an `HTTPS_PROXY`. It makes no other outbound connections.
+`private.tria.ge`), directly or through an `HTTPS_PROXY`, and a Telepath connection to the Axon
+(`axon:url`). It makes no other outbound connections.
 The Cortex needs a Telepath connection to the service (port `27492` by default). The HTTPS port
 (`4443`) is not used by the Storm package.
 
@@ -149,6 +172,8 @@ services:
       SYN_HATCHINGSVC_HATCHING_URL: "https://private.tria.ge"
       SYN_HATCHINGSVC_HATCHING_TIMEOUT: "60"
       SYN_HATCHINGSVC_HATCHING_MAXSIZE: "104857600"
+      # Required to submit files and download, the Cortex's Axon.
+      SYN_HATCHINGSVC_AXON_URL: "tcp://root:change-me@axon:27492/"
     ports:
       - "27492:27492"
 ```

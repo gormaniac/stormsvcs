@@ -47,14 +47,18 @@ service.add slib.hatching tcp://root:<passwd>@<host>:27492/*
 | `hatching:api_path` | `SYN_HATCHINGSVC_HATCHING_API_PATH` | `/api` | The path the `/v0` and `/v1` endpoints live under (use `""` for `https://api.tria.ge`). |
 | `hatching:timeout` | `SYN_HATCHINGSVC_HATCHING_TIMEOUT` | `60` | Seconds before a single request times out (downloads and events only use it to connect). |
 | `hatching:maxsize` | `SYN_HATCHINGSVC_HATCHING_MAXSIZE` | `104857600` | The largest file, in bytes, that's submitted or downloaded. |
+| `axon:url` | `SYN_HATCHINGSVC_AXON_URL` | none | The Telepath URL of the Cortex's Axon. Required to submit files and to download. |
+| `hatching:axon:timeout` | `SYN_HATCHINGSVC_HATCHING_AXON_TIMEOUT` | `900` | Seconds before reading a file from, or saving a download to, the Axon is stopped. |
 
 The service honors the standard `HTTP(S)_PROXY` environment variables.
 
-`slib.hatching.submit` sends a file from the Axon to the service 1 MiB at a time. The service
-spools it to `tmp/uploads/` in its storage directory (not memory), and deletes it once it's
-submitted, after an hour unused, or when the service restarts. At most 16 uploads are kept
-at once, so the volume needs room for 16 files of `hatching:maxsize`. pyhatching reads the
-file into memory once, to send it to Triage.
+File bytes never pass through Storm. To submit a `file:bytes`, Storm passes its SHA256 and the
+service reads the file from the Axon (`axon:url`) itself, saving it to `tmp/uploads/` in its
+storage directory until it's sent (pyhatching reads it into memory once, to send it to Triage).
+Downloads (samples, task files, pcaps, dropped files, archives) are saved to the Axon by the
+service, which returns their SHA256 and size to Storm. Without `axon:url`, submitting files and
+downloads fail with `The slib.hatching service has no axon:url configured`. Connecting to the
+Axon waits up to 30 seconds.
 
 ## API keys
 
