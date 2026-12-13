@@ -617,9 +617,11 @@ function host(h, tagPrefix=(null), timeline=(false)) {
             if ($tl and $res) { $eventNode($tl, $b, $res) }
         }
     } else {
-        // Minified host lookups and InternetDB only give us open ports, without a transport. Only
-        // the ones Shodan doesn't crawl over UDP are modeled, as TCP (see shodansvc.norm.tcpPorts).
+        // Minified host lookups and InternetDB only give us open ports, without a transport, so it's
+        // guessed: the standard UDP ports Shodan crawls over UDP are UDP, every other port TCP (see
+        // shodansvc.norm.UDP_PORTS, tcpPorts and udpPorts).
         for $port in $h.tcp_ports { $serverNode($h.ip, $port, tcp, $h.last_update) }
+        for $port in $h.udp_ports { $serverNode($h.ip, $port, udp, $h.last_update) }
     }
 
     return($ipnode)

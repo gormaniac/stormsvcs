@@ -259,10 +259,11 @@ class TestShodanStormHost(s_tests.SynTest):
 
             nodes = await core.nodes("inet:ipv4=1.1.1.1")
             assert "rep.shodan.cdn" in nodes[0].tags
-            # SHODAN-04: InternetDB ports have no transport, so 53 (crawled over UDP) isn't
-            # guessed as a TCP server.
+            # SHODAN-04: InternetDB ports have no transport, so it's guessed: 53 (a standard UDP
+            # port) is UDP, 80 TCP.
             assert await nodeset(core, "inet:ipv4=1.1.1.1 -> inet:server") == {
                 ("inet:server", "tcp://1.1.1.1:80"),
+                ("inet:server", "udp://1.1.1.1:53"),
             }
             assert len(await core.nodes("inet:ipv4=1.1.1.1 -(uses)> it:prod:softver")) == 1
             assert len(await core.nodes("inet:dns:rev=(1.1.1.1, one.one.one.one)")) == 1
@@ -270,14 +271,18 @@ class TestShodanStormHost(s_tests.SynTest):
             assert len(await core.nodes("risk:vulnerable:node=(inet:ipv4, 1.1.1.1)")) == 1
 
     async def test_host_minify(self):
-        # SHODAN-04: a minified lookup only has bare ports. The ones Shodan crawls over UDP aren't
-        # guessed as TCP servers, the others are TCP.
+        # SHODAN-04: a minified lookup only has bare ports, so the transport is guessed: the
+        # standard UDP ports are UDP, the others TCP.
         async with shodanSvc(self) as (core, svc, fake):
             minified = {"ip_str": "8.8.8.8", "ports": [53, 123, 443], "hostnames": ["dns.google"]}
             fake.routes[("GET", "/api/shodan/host/8.8.8.8")] = (200, minified)
             msgs = await core.stormlist("slib.shodan.host --ip 8.8.8.8 --minify")
             self.stormHasNoWarnErr(msgs)
-            assert await nodeset(core, "inet:server") == {("inet:server", "tcp://8.8.8.8:443")}
+            assert await nodeset(core, "inet:server") == {
+                ("inet:server", "tcp://8.8.8.8:443"),
+                ("inet:server", "udp://8.8.8.8:53"),
+                ("inet:server", "udp://8.8.8.8:123"),
+            }
             assert len(await core.nodes("inet:dns:rev=(8.8.8.8, dns.google)")) == 1
 
     async def test_host_tls_fingerprints(self):
@@ -1964,6 +1969,16 @@ class TestShodanStormDns(s_tests.SynTest):
             assert len(await core.nodes("inet:dns:rev=(8.8.8.8, dns.google)")) == 1
             assert len(await core.nodes("inet:dns:a:fqdn=dns.google")) == 0
             assert (await core.nodes("inet:ipv4=8.8.8.8"))[0].get("dns:rev") == "dns.google"
+
+    async def test_dns_lookup_keeps_dns_rev(self):
+        # SHODAN-05: a reverse lookup only sets the IP's :dns:rev when it has none.
+        async with shodanSvc(self) as (core, svc, fake):
+            await core.nodes("[ inet:ipv4=8.8.8.8 :dns:rev=existing.example.com ]")
+            msgs = await core.stormlist("inet:ipv4=8.8.8.8 | slib.shodan.dns.lookup")
+            self.stormHasNoErr(msgs)
+            assert len(await core.nodes("inet:dns:rev=(8.8.8.8, dns.google)")) == 1
+            node = (await core.nodes("inet:ipv4=8.8.8.8"))[0]
+            assert node.get("dns:rev") == "existing.example.com"
 
 
 class TestShodanStormVulns(s_tests.SynTest):

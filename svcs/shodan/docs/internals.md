@@ -166,7 +166,7 @@ The normalizers flatten Shodan's responses for the Storm modeling code (see
 | `normSshKey()` | The host key file, `<algo> <base64>\n`, and its hashes. |
 | `normCpe()`, `normCpes()`, `normSoftvers()` | CPE padding, and pairing CPEs with the product and version. |
 | `normVulns()` | Dict or list vulns, keeping `CVE-` IDs. |
-| `tcpPorts()` | Bare ports minus `UDP_PORTS`. |
+| `tcpPorts()`, `udpPorts()` | The transport guessed for bare ports: those in `UDP_PORTS` are UDP, the rest TCP. |
 | `normDnsRecords()` | DNS domain records. |
 | `normCve()`, `normAdvisory()`, `cvssScores()`, `cvssBaseScore()` | CVEDB CVEs, GHSAs and EUVD entries, and CVSS versions. `cvssBaseScore()` uses Synapse's `s_infosec.CVSS_CALC`. |
 | `murmur3()`, `bannerHash()`, `faviconHash()`, `htmlHash()`, `fileHash()` | A pure Python signed 32-bit MurmurHash3 (x86_32, seed 0, the same as `mmh3.hash()`), and Shodan's three hashes built on it. |

@@ -308,7 +308,7 @@ These return Shodan's JSON as-is.
   "ip": "8.8.8.8", "asn": "AS15169", "org": "Google LLC", "isp": "Google LLC", "os": null,
   "last_update": "2026-10-01T12:00:00.000000",
   "hostnames": ["dns.google"], "domains": ["dns.google"], "tags": ["cloud", "honeypot"],
-  "ports": [53, 443], "tcp_ports": [443], "cpes": [],
+  "ports": [53, 443], "tcp_ports": [443], "udp_ports": [53], "cpes": [],
   "vulns": [{"cve": "CVE-2021-44228", "cvss": 10.0, "verified": false, "summary": "Log4Shell"}],
   "location": {"...": "..."},
   "banners": [{"...": "normBanner"}]
