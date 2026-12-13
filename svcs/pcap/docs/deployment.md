@@ -66,6 +66,7 @@ times are seconds unless noted.
 | `pcap:limit` | integer, min 1 | `100000` | Max flows per capture. Also caps `--limit`. Packets of further flows are dropped and counted. |
 | `pcap:handshake` | integer, min 0 | `1024` | Default max characters kept of each side's first text payload (`:src:handshake`/`:dst:handshake`), `0` for none. |
 | `pcap:maxsize` | integer, min 0 | `1073741824` (1 GiB) | Max capture size, `0` for no limit. Checked against the Axon's size before download, and per chunk for uploads. |
+| `pcap:axon:timeout` | number, min 1 | `600` | Seconds a run may take to pull its capture and TLS key logs (together) from the Axon, or move them from their uploads. Past it the run fails with `... took longer than N seconds (pcap:axon:timeout)`. |
 | `pcap:maxsize:decompressed` | integer, min 0 | `4294967296` (4 GiB) | Max size a gzip compressed capture may decompress to, `0` for no limit. |
 | `pcap:workers` | integer, min 1 | `2` | Captures analyzed at once (an `asyncio.Semaphore`), the rest wait. |
 | `pcap:uploads` | integer, min 1 | `16` | Max uploads (captures and key logs streamed by Storm, without an Axon) held at once. |

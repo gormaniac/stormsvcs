@@ -25,6 +25,6 @@ init {
     $settings = $admin.tagSettings()
     $lib.print(`{$name}: prefix={$settings.prefix} tlp={$settings.tlp}`)
     if $changed {
-        $lib.print(`{$name}: The next slib.malpedia.sync in each view models every record again, replacing the tags it added under the old prefixes.`)
+        $lib.print(`{$name}: The next slib.malpedia.sync in each view models every record again to add the new tags. It doesn't remove the tags under the old prefixes, use slib.malpedia.admin.tags.cleanup for that.`)
     }
 }

@@ -11,68 +11,75 @@ init {
     $util = $lib.import(slib.crtsh.util)
 }
 
+// Every function takes notimeout: run its crt.sh queries with no timeout (no statement timeout and
+// no client side timeout). crt.sh queries run one at a time, so it holds up every other one.
+
 // Model a certificate's details and, with chain, its chain up to the root(s). Returns the cert node.
-function ingest(c, chain=(false), tagPrefix=(null)) {
+function ingest(c, chain=(false), tagPrefix=(null), notimeout=(false)) {
     $n = $model.cert($c, $tagPrefix)
-    if ($chain and not $c.error) { $chainOf($c.sha256, sha256, $tagPrefix) }
+    if ($chain and not $c.error) { $chainOf($c.sha256, sha256, $tagPrefix, $notimeout) }
     return($n)
 }
 
 // Model every chain from a certificate up to its root(s).
 // Returns ({"data": <the chain>, "nodes": <sha256 -> node>}), or null.
-function chainOf(valu, kind=(null), tagPrefix=(null)) {
-    $retn = $priv.chain($valu, kind=$kind)
+function chainOf(valu, kind=(null), tagPrefix=(null), notimeout=(false)) {
+    $retn = $priv.chain($valu, kind=$kind, notimeout=$notimeout)
     if $util.failed($retn, `Building the chain of {$valu}`) { return() }
     return(({"data": $retn.data, "nodes": $model.chain($retn.data, $tagPrefix)}))
 }
 
 // Look up certificates by crt.sh ID, SHA-256, SHA-1, or any lookup kind. Emits cert nodes.
-function lookup(valus, kind=(null), limit=(100), chain=(false)) {
+function lookup(valus, kind=(null), limit=(100), chain=(false), notimeout=(false)) {
     $tagPrefix = $priv.tagPrefix()
-    $retn = $priv.lookup($kind, $valus, limit=$limit)
+    $retn = $priv.lookup($kind, $valus, limit=$limit, notimeout=$notimeout)
     if $util.failed($retn, "Lookup") { return() }
     if (not $retn.data) {
         $names = $valus
         if ($lib.vars.type($valus) != "list") { $names = ($valus,) }  // noqa: R005 - $lib.utils.type() is 3.x only
         $lib.warn(`slib.crtsh: crt.sh has no certificates for: {(", ").join($names)}`)
     }
-    for $c in $retn.data { emit $ingest($c, $chain, $tagPrefix) }
+    for $c in $retn.data { emit $ingest($c, $chain, $tagPrefix, $notimeout) }
 }
 
 // Search certificates by their properties (see slib.crtsh.search). Emits cert nodes.
+// The search runs with no timeout when $opts.notimeout is true.
 function search(opts, chain=(false)) {
     $tagPrefix = $priv.tagPrefix()
     for $retn in $priv.search($opts) {
         if $util.failed($retn, "Search") { break }
-        emit $ingest($retn.data, $chain, $tagPrefix)
+        emit $ingest($retn.data, $chain, $tagPrefix, $opts.notimeout)
     }
 }
 
 // Emit the certificates related to a certificate (see slib.crtsh.pivot).
-function pivot(valu, by, kind=(null), valid=(false), precerts=(true), limit=(100), chain=(false)) {
+function pivot(valu, by, kind=(null), valid=(false), precerts=(true), limit=(100), chain=(false),
+               notimeout=(false)) {
     $tagPrefix = $priv.tagPrefix()
-    for $retn in $priv.pivot($valu, $by, kind=$kind, valid=$valid, precerts=$precerts, limit=$limit) {
+    for $retn in $priv.pivot($valu, $by, kind=$kind, valid=$valid, precerts=$precerts, limit=$limit,
+                             notimeout=$notimeout) {
         if $util.failed($retn, `Pivot by {$by} from {$valu}`) { break }
-        emit $ingest($retn.data, $chain, $tagPrefix)
+        emit $ingest($retn.data, $chain, $tagPrefix, $notimeout)
     }
 }
 
 // Emit the certificates issued by crt.sh CAs, or the CA of a certificate.
 function issued(caids=(null), valu=(null), kind=(null), valid=(false), since=(null),
                 until=(null), precerts=(true), limit=(100), chain=(false), expires_after=(null),
-                expires_before=(null)) {
+                expires_before=(null), notimeout=(false)) {
     $tagPrefix = $priv.tagPrefix()
     for $retn in $priv.issued(caids=$caids, valu=$valu, kind=$kind, valid=$valid, since=$since,
                               until=$until, precerts=$precerts, limit=$limit,
-                              expires_after=$expires_after, expires_before=$expires_before) {
+                              expires_after=$expires_after, expires_before=$expires_before,
+                              notimeout=$notimeout) {
         if $util.failed($retn, "Listing issued certificates") { break }
-        emit $ingest($retn.data, $chain, $tagPrefix)
+        emit $ingest($retn.data, $chain, $tagPrefix, $notimeout)
     }
 }
 
 // Emit the nodes of every certificate in a certificate's chain(s), the certificate first.
-function chain(valu, kind=(null)) {
-    $chain = $chainOf($valu, $kind, $priv.tagPrefix())
+function chain(valu, kind=(null), notimeout=(false)) {
+    $chain = $chainOf($valu, $kind, $priv.tagPrefix(), $notimeout)
     if ($chain = null) { return() }
     for ($sha, $n) in $chain.nodes { emit $n }
 }

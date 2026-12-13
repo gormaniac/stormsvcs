@@ -267,8 +267,9 @@ combined; each one adds its files. For `--pcap`/`--pcapng` (without `--task`) an
 each task's report (its `dumped` entries with a SHA256 and a name, except memory `region`s), and a
 task report that can't be read is skipped with a warning.
 
-Each file is streamed from the service into the Axon (`$lib.axon.upload()`), and the download
-stops with an error once it passes `hatching:maxsize` bytes. For each saved file it prints
+The service streams each file from Triage into the Axon itself (its `axon:url`, required, see
+[Deployment](deployment.md#the-axon)), and the download stops with an error once it passes
+`hatching:maxsize` bytes. For each saved file it prints
 `Saved <what> (<size> bytes, <sha256>) to the Axon.` and creates a `file:bytes` with `:sha256`
 and `:size`, its `:name` when the node has none (the sample's filename, the task file's base
 name, the dropped file's original base name, or `<sample ID>.<fmt>` for an archive, with a hash
@@ -400,9 +401,11 @@ requires `--network vpn` (`A geolocation requires the vpn network.`), and `--pro
 with slib.hatching.sample.profile once its static analysis is done.` A `file:bytes` without
 `:sha256`, or one the Axon doesn't have, fails with a warning.
 
-A file is sent to the service 1 MiB at a time and spooled to disk there (see
-[Internals](internals.md#submissions)); a file over `hatching:maxsize` fails with `The file is
-larger than the max of <n> bytes.`, and an empty file with `The file is empty.`
+Only the file's SHA256 is sent to the service, which reads the file from the Axon itself (its
+`axon:url`, required, see [Deployment](deployment.md#the-axon) and
+[Internals](internals.md#submissions)); a file over `hatching:maxsize` fails with `The file
+<sha256> is <size> bytes, more than the max of <n> bytes (hatching:maxsize).`, and an empty file
+with `The file is empty.`
 
 For each submission it prints `Submitted <what> as sample <id> (<status>).` With `--wait`, it
 then waits like `sample.wait` and models the sample like `enrich --sample`. An interactive

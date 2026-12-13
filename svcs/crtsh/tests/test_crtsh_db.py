@@ -101,6 +101,7 @@ class FakeProtocol:
         conn, server = self.conn, self.conn.server
         conn.refuse(stmt)
         server.messages.append(stmt)
+        server.clientTimeouts.append(timeout)
         match = COPY_RE.fullmatch(stmt)
         assert match, stmt
         if server.setfail:
@@ -176,6 +177,7 @@ class FakeConn:
     async def fetch(self, sql, *args, timeout=None):
         self.refuse(sql)
         self.server.fetched.append(sql)
+        self.server.clientTimeouts.append(timeout)
         return [FakeRecord(**row) for row in await self.run(sql)]
 
     async def execute(self, sql):
@@ -215,6 +217,7 @@ class FakeServer:
         self.statement = True  # PgBouncer's statement pooling, like crt.sh.
         self.messages: list[str] = []  # The COPY messages of the service's own queries.
         self.timeouts: list[int] = []  # Their statement_timeouts, in ms.
+        self.clientTimeouts: list[float | None] = []  # The client side timeout of each query.
         self.fetched: list[str] = []  # Extended protocol queries (raw, or without COPY).
         self.executed: list[str] = []
         self.refused: list[str] = []
@@ -447,6 +450,47 @@ async def test_statement_timeout():
         await db.close()
 
 
+async def test_notimeout():
+    # notimeout runs one query with statement_timeout 0 (no limit) and no client side timeout,
+    # still RESET after it, and the next query is back to the configured timeouts.
+    server = FakeServer()
+    db = makeDb(server, statement_timeout=600, timeout=660)
+    try:
+        await db.fetch("SELECT 1", notimeout=True)
+        await db.fetch("SELECT 2")
+        assert server.timeouts == [0, 600000]
+        assert server.clientTimeouts == [None, 660]
+        assert server.messages[0].startswith("SET statement_timeout = 0; ")
+        assert server.messages[0].endswith("; RESET statement_timeout")
+        assert db.statement_timeout == 600 and db.timeout == 660
+
+        # Every query method passes it on.
+        server.timeouts.clear()
+        await db.certs({"id": [1]}, notimeout=True)
+        await db.certsByIdentity("vertex.link", notimeout=True)
+        await db.certsByIdentity("vertex.link", issuer="Test", notimeout=True)
+        await db.certsByIssuer(caids=[1], notimeout=True)
+        await db.related("key", {"id": [1]}, notimeout=True)
+        await db.chain({"id": [1]}, notimeout=True)
+        await db.cas(caids=[1], notimeout=True)
+        await db.cas(caids=[1], certs=True, notimeout=True)
+        assert server.timeouts == [0] * 8
+    finally:
+        await db.close()
+
+    # Without the SETs (the server refused them), only the client side timeout is dropped.
+    server = FakeServer()
+    server.setfail = True
+    db = makeDb(server, statement_timeout=600, timeout=660)
+    try:
+        await db.fetch("SELECT 1", notimeout=True)
+        assert server.clientTimeouts[-1] is None
+        await db.fetch("SELECT 2")
+        assert server.clientTimeouts[-1] == 660
+    finally:
+        await db.close()
+
+
 async def test_no_copy_out(caplog):
     # An asyncpg without the protocol level copy_out gets plain queries.
     server = FakeServer()
@@ -609,7 +653,7 @@ class Recorder(CrtshDb):
         self.raws: list[bool] = []
         self.rows = rows or []
 
-    async def fetch(self, sql, *args, raw=False):
+    async def fetch(self, sql, *args, raw=False, notimeout=False):
         self.queries.append((sql, args))
         self.raws.append(raw)
         if not raw:

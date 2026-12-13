@@ -1,0 +1,54 @@
+init {
+    $model = $lib.import(slib.capa.model)
+    $privadmin = $lib.import(slib.capa.priv.admin)
+    $cmd = "slib.capa.admin.tags.migrate"
+
+    // The prefix slib.capa tags with now, null if tagging is disabled.
+    $settings = $privadmin.tagSettings()
+    $prefix = (null)
+    if $settings.enabled { $prefix = $settings.prefix }
+
+    $moved = (0)
+    $current = (0)
+    $rescan = (0)
+    $counts = ({})
+    for $file in $model.scannedFiles() {
+        $data = $file.data.get("slib:capa")
+        if ($data = null) { continue }
+        if ($data.prefix = $prefix) {
+            $current = ($current + 1)
+            continue
+        }
+        $tags = $model.movedTags($data, $prefix)
+        if ($tags = null) {
+            $rescan = ($rescan + 1)
+            continue
+        }
+        $old = $data.prefix
+        if ($old = null) { $old = "(tagging disabled)" }
+        $count = $counts.$old
+        if ($count = null) { $count = (0) }
+        $counts.$old = ($count + 1)
+        $moved = ($moved + 1)
+        if $cmdopts.apply { $model.moveTags($file, $prefix, $tags) }
+    }
+
+    $new = $prefix
+    if ($new = null) { $new = "(tagging disabled)" }
+    $verb = "Would move"
+    if $cmdopts.apply { $verb = "Moved" }
+    for ($old, $count) in $counts {
+        $lib.print(`{$cmd}: {$verb} the tags of {$count} files from {$old} to {$new}.`)
+    }
+    if $rescan {
+        $lib.print(`{$cmd}: Skipped {$rescan} files scanned with tagging disabled, they need a rescan (slib.capa.scan --force) to be tagged.`)
+    }
+    $lib.print(`{$cmd}: {$current} files already use the current tag settings.`)
+    if $cmdopts.apply {
+        $lib.print(`{$cmd}: Moved the tags of {$moved} files.`)
+    } elif $moved {
+        $lib.print(`{$cmd}: Found {$moved} files to move. This was a dry run, rerun with --apply to move their tags.`)
+    } else {
+        $lib.print(`{$cmd}: There are no tags to move.`)
+    }
+}

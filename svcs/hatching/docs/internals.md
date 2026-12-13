@@ -11,7 +11,7 @@ A walkthrough of the service for maintainers. For the conventions every service 
 | {src}`svcs/hatching/src/hatchingsvc/__main__.py` | `python -m hatchingsvc`: `HatchingSvc.execmain(sys.argv[1:])`. |
 | {src}`svcs/hatching/src/hatchingsvc/defs.py` | The service name (`slib.hatching`), version, guid, the `meta:source` guid, the `add` event, and the Storm package (`PKGDEFS`). |
 | {src}`svcs/hatching/src/hatchingsvc/api.py` | `HatchingCellApi`, the Telepath API. |
-| {src}`svcs/hatching/src/hatchingsvc/svc.py` | `HatchingSvc`, the Cell: config, API keys, the client cache, uploads, and one method per Triage endpoint. |
+| {src}`svcs/hatching/src/hatchingsvc/svc.py` | `HatchingSvc`, the Cell: config, API keys, the client cache, the Axon client, and one method per Triage endpoint. |
 | {src}`svcs/hatching/src/hatchingsvc/norm.py` | Pure functions that normalize Triage's reports for modeling. |
 | {src}`svcs/hatching/src/hatchingsvc/errors.py` | `HatchingApiError`. |
 | `src/hatchingsvc/pkgproto/` | The Storm package: `slib.hatching.yaml`, `storm/commands/*.storm`, `storm/modules/*.storm`, and a copy of the README. |
@@ -57,8 +57,7 @@ The `StormSvc` attributes are `_storm_svc_name = SVC_NAME`,
 | `MAX_TIMEOUT` | `3600` | The longest analysis timeout accepted. |
 | `MAX_CLIENTS` | `32` | Per-key pyhatching clients kept open. |
 | `MAX_RESULTS` | `1000` | The cap on `search`/`samples` results. |
-| `MAX_UPLOADS` | `16` | Open file uploads kept; the oldest is dropped. |
-| `UPLOAD_TTL` | `3600` | Seconds an idle upload is kept. |
+| `AXON_TIMEOUT` | `30` | Seconds to wait for the Axon connection. |
 | `WAIT_RETRY` | `2` | Seconds `wait` pauses before re-opening an events stream that closed early. |
 
 ### Startup and shutdown
@@ -66,8 +65,8 @@ The `StormSvc` attributes are `_storm_svc_name = SVC_NAME`,
 `__anit__` opens `self.hatchinginfo = self.slab.getSafeKeyVal("slib:hatching")` (the stored
 key), reads `hatching:maxsize`, creates the client cache (`clients`, an `OrderedDict` by key;
 `inuse`, a `Counter` per client; `retired`, a set), deletes and recreates
-`<dirn>/tmp/uploads`, and registers `onfini` handlers that close every client and delete every
-upload. There are no background loops; the only scheduled task is the per-call event pump in
+`<dirn>/tmp/uploads`, opens one `s_telepath.Client` to `axon:url` (when set, it reconnects on
+its own), and registers `onfini` handlers that close every client and the Axon client. There are no background loops; the only scheduled task is the per-call event pump in
 `sampleEvents`.
 
 ### API keys and clients
@@ -88,7 +87,8 @@ use, and converts pyhatching's errors:
 
 `_call(apikey, meth, ...)` calls a client method and `dump()`s the result (pydantic models to
 `model_dump(mode="json", by_alias=True, exclude_none=True)`); `_genr` does the same per item of
-a client generator; `_bytes` counts a download's chunks against `hatching:maxsize`.
+a client generator; `_bytes` counts a download's chunks against `hatching:maxsize`, and `_save`
+uploads them to the Axon.
 
 ### The upstream client
 
@@ -119,23 +119,22 @@ interactive/profiles check: `target=name`, `interactive`, `password`, `profiles`
 `user_tags`, and `defaults={timeout, network, geolocation}` (only the set ones). Empty values are
 sent as `None` and dropped from the JSON.
 
-#### File uploads
+#### Files from the Axon
 
-Telepath calls carry their arguments in one message, so a file isn't sent in one call:
+File bytes don't pass through Storm. `slib.hatching.priv.submit.submitFile` passes the
+`file:bytes` `:sha256` to `submitFile(sha256, name, ...)`, which:
 
-1. `slib.hatching.priv.submit.submitFile` checks `$lib.axon.has($sha256)`, then calls
-   `submitFileInit()`, which prunes idle uploads, creates an empty file
-   `<dirn>/tmp/uploads/<guid>`, and returns the guid. Past 16 uploads, the oldest is dropped.
-2. It reads the Axon 1 MiB at a time (`$lib.axon.read($sha256, offs=..., size=1048576)`) and
-   sends each chunk with `submitFileChunk(upload, byts)`, which appends it to the file. A chunk
-   that would pass `hatching:maxsize` drops the upload and fails.
-3. `submitFile(upload, name, ...)` removes the upload from the open set (so it can't be evicted
-   mid-send), submits the file (pyhatching reads it into memory and posts it as multipart
-   `_json` + `file`), and deletes the file whether it worked or not.
+1. Validates the SHA256 and builds the submission request (so bad options fail first).
+2. Gets the Axon proxy from the one `s_telepath.Client` opened in `__anit__` (`axon:url`),
+   waiting up to `AXON_TIMEOUT` (30) seconds; without `axon:url` it fails right away.
+3. `_fetch()`: checks `axon.size()` (missing, or over `hatching:maxsize`, fails before reading),
+   then saves `axon.get()` to `<dirn>/tmp/uploads/<guid>`, bounded by `hatching:axon:timeout`.
+4. Submits the file (pyhatching reads it into memory and posts it as multipart `_json` +
+   `file`), and deletes it whether it worked or not.
 
-The file writes are done in place (not in an executor) on purpose: with no `await` between the
-checks and the write, a cancelled call can't leave an untracked file, and a `submitFile` can't
-run before a chunk is on disk.
+`tmp/uploads/` is emptied when the service starts. The earlier chunked path
+(`submitFileInit`/`submitFileChunk`, Storm reading the Axon 1 MiB at a time) was removed: every
+file submission now needs `axon:url`.
 
 ### Waiting and events
 
@@ -208,9 +207,11 @@ functions: a `for` loop running while a node is in a function's pipeline would s
 downstream after the first iteration and end the function early, so loops call helpers that
 yield or edit the node in their own runtime.
 
-Downloads use `slib.hatching.priv.user._upload()`: it passes the service's download generator
-through `_bytes()` (which raises `HatchingError` on a failed item) into `$lib.axon.upload()`, and
-returns `{status, mesg, data: {sha256, size}}`.
+Downloads are saved to the Axon by the service: `downloadSample`, `downloadTaskFile`, and
+`downloadArchive` pass `_bytes()` (which enforces `hatching:maxsize`) to `_save()`, which writes
+the chunks to `axon.upload()` (bounded by `hatching:axon:timeout`) and returns `{sha256, size}`.
+An error aborts the upload, so nothing is saved. The `slib.hatching.priv.user` download functions
+return that `TelepathRetn` as is.
 
 ## Error handling
 

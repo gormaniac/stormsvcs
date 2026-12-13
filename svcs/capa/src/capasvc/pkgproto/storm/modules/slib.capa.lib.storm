@@ -65,10 +65,10 @@ function customKey() {
 // ---- Scanning ----
 
 // Whether a file:bytes was already scanned with the service's rules, these custom rules
-// (a key from customKey(), or false for none), the same format and OS options, and the
-// current tag settings (see slib.capa.admin.tags), so a new tag prefix (or turning tagging on
-// or off) has the next scan of each file redo its tags. rinfo is the service's rules info,
-// it's looked up if not given.
+// (a key from customKey(), or false for none), and the same format and OS options. The tag
+// settings don't matter (see slib.capa.admin.tags): after a prefix change (or turning tagging
+// on or off) files are only rescanned with --force, and slib.capa.admin.tags.migrate moves
+// their tags without a rescan. rinfo is the service's rules info, it's looked up if not given.
 function scanned(file, rinfo=(null), custom=(false), fmt=auto, osname=auto) {
     $data = $file.data.get("slib:capa")
     if ($data = null) { return((false)) }
@@ -81,9 +81,6 @@ function scanned(file, rinfo=(null), custom=(false), fmt=auto, osname=auto) {
     if ($options = null) { $options = ({"format": "auto", "os": "auto"}) }
     if ($options.format != $fmt or $options.os != $osname) { return((false)) }
 
-    // The prefix the scan tagged the file with, null if tagging was disabled.
-    if ($data.prefix != $priv.tagPrefix()) { return((false)) }
-
     if $custom { return(($data.rules.custom = $custom)) }
     return(($data.rules.custom = null))
 }
@@ -91,7 +88,7 @@ function scanned(file, rinfo=(null), custom=(false), fmt=auto, osname=auto) {
 // Run capa against a file:bytes node (pulled from the Axon by :sha256) and model the results.
 // Emits the matched meta:rule nodes.
 //
-// Files already scanned with the same rules (and tag settings, see scanned) are skipped
+// Files already scanned with the same rules (see scanned) are skipped
 // unless force is true. rinfo is the
 // service's rules info, it's looked up if not given. custom is the key of the custom rules to
 // use (see customKey), null to send the view's custom rules first (once per import of this
@@ -113,7 +110,7 @@ function scan(file, fmt=auto, osname=auto, force=(false), rinfo=(null), custom=(
         $lib.warn(`slib.capa: Unable to scan file:bytes={$file.repr()}, it has no :sha256.`)
     }
     elif ((not $force) and $scanned($file, $rinfo, $custom, $fmt, $osname)) {
-        $mesg = "it was already scanned with these rules and tag settings (see --force)"
+        $mesg = "it was already scanned with these rules and options (see --force)"
         $lib.print(`slib.capa: Skipping {$sha256}, {$mesg}.`)
     }
     else {

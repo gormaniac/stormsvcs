@@ -1,5 +1,5 @@
 name: slib.capa
-version: 0.7.0
+version: 0.8.0
 guid: debecd104d154eed9c8bec53a6b2531f
 
 synapse_version: ">=2.145.0,<3.0.0"
@@ -63,8 +63,9 @@ commands:
       Custom capa rules (meta:rule nodes with :type=capa.custom and the rule's YAML in :text)
       in the view are used too. An official rule with the same name wins.
 
-      Files already scanned with the same capa rules, custom rules, --format, --os, and tag
-      settings (see slib.capa.admin.tags) are skipped unless --force is used.
+      Files already scanned with the same capa rules, custom rules, --format, and --os are
+      skipped unless --force is used, even if the tag settings changed since (see
+      slib.capa.admin.tags.migrate).
 
       Nodes that aren't file:bytes are warned about and not scanned. Like every inbound node,
       they're passed through, or dropped with --yield (which only yields matched meta:rules).
@@ -154,16 +155,20 @@ commands:
       (ex. "" or "my..capa"), or --enable with --disable, is warned about and nothing is
       changed.
 
-      Files keep their old tags until they're scanned again. After a prefix change (or turning
-      tagging on or off) the next scan of a file isn't skipped, it moves the file's tags to the
-      new settings. The syn:tag nodes under the old prefix are left in place.
+      The settings only apply to new scans. Files keep their old tags, and whether a file was
+      already scanned doesn't depend on the tag settings, so slib.capa.scan still skips it
+      (rescanning needs --force). To move the tags of the files already scanned to the new
+      settings without rescanning them, run slib.capa.admin.tags.migrate (a dry run), then
+      slib.capa.admin.tags.migrate --apply. The syn:tag nodes under the old prefix are left in
+      place.
 
       Examples:
 
         slib.capa.admin.tags --prefix my.capa
 
-        // Move the files tagged under the old prefix.
-        file:bytes#rep.capa | slib.capa.scan
+        // Move the files' tags under the old prefix to the new one, without rescanning.
+        slib.capa.admin.tags.migrate
+        slib.capa.admin.tags.migrate --apply
     cmdargs:
       - - --prefix
         - type: str
@@ -177,6 +182,37 @@ commands:
         - default: false
           action: store_true
           help: Disable tagging.
+
+  - name: slib.capa.admin.tags.migrate
+    perms:
+      - [ slib, capa, admin ]
+    descr: |
+      Move the tags slib.capa applied to the files in the current view to the current tag
+      settings (see slib.capa.admin.tags), without rescanning them.
+
+      Each scanned file (-(seen)> by the slib.capa meta:source) records the prefix and the tags
+      its last scan applied in its "slib:capa" node data. For each file scanned under another
+      prefix, those tags are removed (and their parent tags, if no other tags are left below
+      them), the same tags under the current prefix are applied (none if tagging is disabled),
+      and the node data is updated. Other tags are left alone. A file scanned with tagging
+      disabled has no tags to move, so it's counted as needing a rescan (slib.capa.scan --force),
+      unless it matched no rules with a namespace.
+
+      Without --apply it's a dry run, which only prints the counts of files it would move.
+      Running it again after --apply finds nothing to move.
+
+      Examples:
+
+        // See what would be moved.
+        slib.capa.admin.tags.migrate
+
+        // Move the tags.
+        slib.capa.admin.tags.migrate --apply
+    cmdargs:
+      - - --apply
+        - default: false
+          action: store_true
+          help: Move the tags (the default is a dry run that changes nothing).
 
   - name: slib.capa.admin.contacts.migrate
     perms:

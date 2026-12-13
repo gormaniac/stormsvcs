@@ -35,7 +35,13 @@ starts.
 
 - `RULE_FORM = "it:app:yara:rule"`.
 - `AXON_TIMEOUT = 10`: seconds to wait for the Axon Telepath connection per scan.
+- `FETCH_TIMEOUT = 300`: the default `fetch_timeout`.
 - `SCAN_TIMEOUT = 60`: the default `scan_timeout`.
+- `ruleDirPath(dirn, rule_dir)`: the absolute rule directory. Raises `BadConfValu` for an empty,
+  absolute (or `~`) `rule_dir`, or one with a `..` component, then joins the remaining components
+  with `stormlibpp.svc.safeJoin()`, which also refuses a path that resolves (through symlinks)
+  outside `dirn`.
+- `FetchTimeout`: raised by `_getBytes` when the pull takes longer than `fetch_timeout`.
 - `scanBytes(rules, byts, timeout)`: scans with a new `yara_x.Scanner(rules)` after
   `set_timeout(timeout)`, and returns `bool(results.matching_rules)`. A new scanner per call is
   what makes it safe to run in a worker thread. Raises `yara_x.TimeoutError` on a timeout.
@@ -71,10 +77,10 @@ no index or metadata file; the file name is the only link to the Cortex node.
 
 `__anit__`:
 
-1. Reads `axon_url` into `self.axonurl`, `max_size` into `self.maxsize`, and `scan_timeout`
-   into `self.scantimeout`.
-2. `self.rules = YaraRules(absjoin(self.dirn, rule_dir))`. `os.path.join` with an absolute
-   `rule_dir` discards `dirn`, which is why absolute paths are used as is.
+1. Reads `axon_url` into `self.axonurl`, `max_size` into `self.maxsize`, `scan_timeout`
+   into `self.scantimeout`, and `fetch_timeout` into `self.fetchtimeout`.
+2. `self.rules = YaraRules(ruleDirPath(self.dirn, rule_dir))`, so a `rule_dir` outside `dirn`
+   stops the cell from starting.
 3. With `axon_url`: one long-lived `synapse.telepath.Client` (`self.axon`), which reconnects on
    its own, torn down with the cell (`onfini`). Without it: logs
    `The yarastorm service has no axon_url configured, slib.yara.scan will not be able to scan
@@ -86,7 +92,8 @@ There are no background tasks, loops, slabs, or Axon writes.
 
 1. `BadArg` if there's no Axon client, or `sha256` isn't a 64 character hex string.
 2. `await self.axon.proxy(timeout=AXON_TIMEOUT)`; a `TimeoutError` propagates.
-3. With `max_size` set: `axon.size()` first. `None` (missing) returns `None`; a size over the
+3. Steps 3 and 4 run in `_download()`, under `asyncio.wait_for(..., fetch_timeout)`; a timeout
+   raises `FetchTimeout`. With `max_size` set: `axon.size()` first. `None` (missing) returns `None`; a size over the
    limit raises `BadArg`. Without `max_size` there's no size call.
 4. Reads the whole file with `axon.get()` into memory and joins the chunks. `NoSuchFile` or zero
    chunks (an empty file) returns `None`.
@@ -95,7 +102,8 @@ The whole file is held in memory for the scan, so `max_size` is effectively the 
 bound.
 
 `matchFile(sha256)`: maps `_getBytes` errors to one file-level `MatchRetn`
-(`TimeoutError` -> `Unable to connect to the Axon within 10 seconds.`, `SynErr` -> its `mesg`,
+(`FetchTimeout` -> `Pulling file:bytes:sha256=<sha256> from the Axon took longer than <n>
+seconds (fetch_timeout).`, `TimeoutError` -> `Unable to connect to the Axon within 10 seconds.`, `SynErr` -> its `mesg`,
 anything else -> `Unable to read the file from the Axon: <error>`; `CancelledError` is
 re-raised), and `None` to `Bytes for file:bytes:sha256=<sha256> are not in the Axon.`. It then
 calls `self.rules.load()` (on the event loop), yields a `Couldn't load ...` result for each entry
@@ -173,7 +181,7 @@ There are no fakes and no live tests: the upstream is a real Axon from Synapse's
 | --- | --- |
 | Packaging | README copies match, versions match in all four places (`assertVersionsMatch`), `python -m yarastorm --help` starts (`assertMainHelp`), package loads, commands and modules exist, `cmdinputs` forms exist, `$srcguid` equals `SVC_GUID`, `add` event creates the `meta:source` |
 | Commands | check / enable / disable / sync / scan happy paths and wrong-form warnings; `$lib.debug` output; sync counts (`1 compiled, 1 removed, 1 failed`) and `:text` pickup; scanning a `guid:` `file:bytes`; missing `:sha256` |
-| Errors | missing / empty file, a rule file corrupted after startup (warned per scan, logged once, listed, removed by sync), no `axon_url`, unreachable Axon (patched `AXON_TIMEOUT`), bad sha256, `max_size` exceeded, scan timeout and scan errors (patched `scanBytes`), failed rule count in `slib.yara.scan`, failed `listRules` in `slib.yara.sync`, unexpected exceptions through `RetnApi` |
+| Errors | missing / empty file, a rule file corrupted after startup (warned per scan, logged once, listed, removed by sync), no `axon_url`, unreachable Axon (patched `AXON_TIMEOUT`), a hung download (patched `_download`, `fetch_timeout`), `rule_dir` outside `dirn` (absolute, `..`, symlink), bad sha256, `max_size` exceeded, scan timeout and scan errors (patched `scanBytes`), failed rule count in `slib.yara.scan`, failed `listRules` in `slib.yara.sync`, unexpected exceptions through `RetnApi` |
 | Permissions | Cortex user without `slib.yara.admin` (warnings, `AuthDeny` from the module), service user without `slib.yara.admin` (`compileRule`/`removeRule` denied, check and reads allowed), the exact node permissions `slib.yara.scan` needs |
 | Model | match `:version` from the rule's `:version`, unset without one |
 | Storage | persistence across `YaraRules` instances, atomic write, on-demand load, rule files added / replaced / removed on disk after startup (scanned, listed, counted), corrupt / non-guid / sub-directory files skipped, unreadable files logged once and reloaded when fixed, missing `rule_dir`, path traversal refused, service starts with a corrupt rule file |

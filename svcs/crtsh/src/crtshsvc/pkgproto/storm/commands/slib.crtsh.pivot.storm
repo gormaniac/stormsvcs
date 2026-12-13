@@ -7,6 +7,7 @@ init {
         "precerts": (not $cmdopts.no_precerts),
         "limit": $cmdopts.limit,
         "chain": $cmdopts.chain,
+        "notimeout": $cmdopts.no_timeout,
     })
     $explicit = $util.given($cmdopts.cert)
     // Whether any node came in, so the fini block can tell when there were none.
@@ -26,13 +27,14 @@ if ($key = null) {
 
 ($kind, $valu) = $key
 divert (true) $util.nodes($crtsh.pivot($valu, $opts.by, kind=$kind, valid=$opts.valid,
-                                       precerts=$opts.precerts, limit=$opts.limit, chain=$opts.chain))
+                                       precerts=$opts.precerts, limit=$opts.limit, chain=$opts.chain,
+                                       notimeout=$opts.notimeout))
 
 fini {
     if $explicit {
         for $valu in $cmdopts.cert {
             for $n in $crtsh.pivot($valu, $opts.by, valid=$opts.valid, precerts=$opts.precerts,
-                                   limit=$opts.limit, chain=$opts.chain) {
+                                   limit=$opts.limit, chain=$opts.chain, notimeout=$opts.notimeout) {
                 yield $n
             }
         }

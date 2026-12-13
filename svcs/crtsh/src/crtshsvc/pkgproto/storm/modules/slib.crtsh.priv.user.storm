@@ -20,11 +20,14 @@ function tagPrefix() {
 
 // Lookups
 
-function lookup(kind, valus, limit=(100)) { return($svc.lookup($kind, $valus, limit=$limit)) }
-function chain(valu, kind=(null)) { return($svc.chain($valu, kind=$kind)) }
+// notimeout runs the crt.sh query with no timeout, see the service's CrtshSvc.lookup.
+function lookup(kind, valus, limit=(100), notimeout=(false)) {
+    return($svc.lookup($kind, $valus, limit=$limit, notimeout=$notimeout))
+}
+function chain(valu, kind=(null), notimeout=(false)) { return($svc.chain($valu, kind=$kind, notimeout=$notimeout)) }
 
-function cas(name=(null), caids=(null), certs=(false), limit=(100)) {
-    return($svc.cas(name=$name, caids=$caids, certs=$certs, limit=$limit))
+function cas(name=(null), caids=(null), certs=(false), limit=(100), notimeout=(false)) {
+    return($svc.cas(name=$name, caids=$caids, certs=$certs, limit=$limit, notimeout=$notimeout))
 }
 
 // Search and pivots
@@ -37,23 +40,26 @@ function search(opts) {
                                  valid=$opts.valid, since=$opts.since, until=$opts.until,
                                  expires_after=$opts.expires_after,
                                  expires_before=$opts.expires_before,
-                                 precerts=$opts.precerts, limit=$opts.limit) {
+                                 precerts=$opts.precerts, limit=$opts.limit,
+                                 notimeout=$opts.notimeout) {
         emit $retn
     }
 }
 
 function issued(caids=(null), valu=(null), kind=(null), valid=(false), since=(null),
                 until=(null), precerts=(true), limit=(100), expires_after=(null),
-                expires_before=(null)) {
+                expires_before=(null), notimeout=(false)) {
     for $retn in $svc.issuedGenr(caids=$caids, valu=$valu, kind=$kind, valid=$valid, since=$since,
                                  until=$until, precerts=$precerts, limit=$limit,
-                                 expires_after=$expires_after, expires_before=$expires_before) {
+                                 expires_after=$expires_after, expires_before=$expires_before,
+                                 notimeout=$notimeout) {
         emit $retn
     }
 }
 
-function pivot(valu, by, kind=(null), valid=(false), precerts=(true), limit=(100)) {
-    for $retn in $svc.pivotGenr($valu, $by, kind=$kind, valid=$valid, precerts=$precerts, limit=$limit) {
+function pivot(valu, by, kind=(null), valid=(false), precerts=(true), limit=(100), notimeout=(false)) {
+    for $retn in $svc.pivotGenr($valu, $by, kind=$kind, valid=$valid, precerts=$precerts, limit=$limit,
+                                notimeout=$notimeout) {
         emit $retn
     }
 }

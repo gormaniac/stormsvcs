@@ -208,13 +208,35 @@ class TestCrtshSvc(s_tests.SynTest):
             assert svc._limit(2) == 2
             assert svc._limit("2") == 2
             assert svc._limit(10) == 3
-            # 0 and negative limits are errors, not the max.
-            for limit in (0, -1):
-                with pytest.raises(CrtshDbError, match="at least 1"):
-                    svc._limit(limit)
+            # 0 and negative limits mean the max, like --limit 0 in the other services.
+            for limit in (0, -1, "0", -100):
+                assert svc._limit(limit) == 3
+            assert svc._limit(0, conf="crtsh:sql:limit") == svc.conf.get("crtsh:sql:limit")
+            await svc.lookup("serial", "5a0b1c2d3e4f", limit=0)
+            assert fake.last("certs")["limit"] == 3
             for limit in ("zz", True, [1]):
                 with pytest.raises(CrtshDbError, match="Invalid limit"):
                     svc._limit(limit)
+
+    async def test_notimeout(self):
+        # notimeout reaches every query a call makes, including the ones explaining no results.
+        async with svcCtx(self) as (svc, fake):
+            await svc.get(10, notimeout=True)
+            await svc.lookup(None, [10], notimeout=True)
+            await svc.chain(10, notimeout=True)
+            await svc.cas(caids=[1], notimeout=True)
+            [c async for c in svc.searchGenr(dns="vertex.link", notimeout=True)]
+            [c async for c in svc.issuedGenr(caids=[1], notimeout=True)]
+            [c async for c in svc.pivotGenr(10, "key", notimeout=True)]
+            [c async for c in svc.pivotGenr(2, "issued", notimeout=True)]
+            with pytest.raises(CrtshDbError):
+                [c async for c in svc.issuedGenr(kind="id", valu=10, notimeout=True)]
+            assert fake.calls and all(kw["notimeout"] for _, kw in fake.calls)
+
+            fake.calls.clear()
+            await svc.get(10)
+            [c async for c in svc.searchGenr(dns="vertex.link")]
+            assert fake.calls and not any(kw["notimeout"] for _, kw in fake.calls)
 
     async def test_search(self):
         async with svcCtx(self) as (svc, fake):
@@ -449,6 +471,7 @@ class TestCrtshSvc(s_tests.SynTest):
                 "cert": {"id": [10]},
                 "valid": False,
                 "limit": 100,
+                "notimeout": False,
             }
             assert await ids(svc.pivotGenr(10, "key", precerts=False)) == [15]
             assert fake.last("related")["limit"] == 200
@@ -742,12 +765,10 @@ class TestCrtshSvc(s_tests.SynTest):
             async with svc.getLocalProxy() as prox:
                 assert (await prox.rawQuery("SELECT 1"))["mesg"] == "1 rows"
                 assert fake.last("raw")["limit"] == 1000
+                # limit 0 means crtsh:sql:limit.
                 retn = await prox.rawQuery("SELECT 1", limit=0)
-                assert retn == {
-                    "status": False,
-                    "mesg": "Invalid limit 0, it must be at least 1.",
-                    "data": None,
-                }
+                assert retn["status"] and retn["mesg"] == "1 rows"
+                assert fake.last("raw")["limit"] == 1000
                 retn = await prox.rawQuery("SELECT * FROM nope")
                 assert not retn["status"] and "nope" in retn["mesg"]
 

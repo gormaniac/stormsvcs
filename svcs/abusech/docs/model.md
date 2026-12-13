@@ -125,7 +125,7 @@ order), else becomes `file:bytes=guid:<$lib.guid(<type>, <hash>)>` (ex.
 | `sha256_hash`, `sha1_hash`, `md5_hash` | `:sha256`, `:sha1`, `:md5` |
 | `sha3_384_hash` | `:_sha3_384` |
 | `file_size` (`response_size`) | `:size` |
-| `file_name` (`filename`) | `:name`, only when the node has none (`n/a`, `unknown`, `none` are ignored) |
+| `file_name` (`filename`) | `:name`, only when the node has none (`n/a`, `unknown`, `none` are ignored); every name is also a `file:filepath` |
 | `file_type_mime` (`mime_type`) | `:mime` |
 | `imphash` (32 hex characters only) | `:mime:pe:imphash` |
 | `ssdeep` | added to `:ssdeeps` |
@@ -239,7 +239,7 @@ A code signing certificate (MalwareBazaar `code_sign`, or a CSCB entry) is a
 | `cscb_listed` (or from `get_cscb`) | tag `cscb`, and the `cscb_reason` as a `meta:note` |
 
 A certificate from a sample also gets `crypto:x509:signedfile=(<cert>, <file>)`. The
-signature algorithm isn't modeled.
+signature `algorithm` is `:algo` (its OID), see [Node data](#node-data-and-other-fields).
 
 ## URLs
 
@@ -388,11 +388,42 @@ So rerunning a lookup or import updates the same nodes. Most props are set with 
 later sighting overwrites them (ex. `:text` of a rule, `:verdict` of a scan); `:name` of a
 file is only set when unset, and family `:tag` only once.
 
-## Not modeled
+## Node data and other fields
 
-Popularity counters (MalwareBazaar download/upload/mail counts, ThreatFox credits and
-sightings, YARAify sightings, MalwareBazaar YARA rule sample counts, URLhaus payload counts),
-URLhaus URL IDs and takedown durations, ThreatFox IOC type descriptions, a sample's other file
-names (only the first is `:name`), YARAify scan task lists, scan scores, links to abuse.ch's own
-download endpoints, and certificate signature algorithms. They're still returned by the
-service's `norm*` methods (see [the Telepath API](api.md)) and `slib.abusech.admin.request`.
+Every field abuse.ch returns that the Storm model reads is listed above. The rest are modeled
+where Synapse 2.256.0 (the version this package pins) has a form or prop for them, and
+otherwise saved as node data on the node they describe (`setData()`), in an `abusech:<platform>`
+dict (ex. `abusech:bazaar`). Each record's node data comes from its `data` key in the
+service's `norm*` output (`norm.nodeData()`). New values are merged into the node's existing
+dict, so a later record without a field (ex. a search result without counters) keeps the
+earlier value; null values are never saved.
+
+| abuse.ch field | Where it goes |
+|---|---|
+| A sample's file names (`file_name`, a URLhaus payload's `filename` on each URL, a YARAify task's `file_name`) | `file:filepath=(<file>, <name>)` for each name, with `.seen` the sample's first/last seen and a `-(seen)>` edge. `:name` is still only the first. |
+| Certificate `algorithm` (ex. `sha256WithRSAEncryption`) | `crypto:x509:cert:algo`, the algorithm's OID (`SIG_ALGO_OIDS` in {src}`svcs/abusech/src/abusechsvc/norm.py`, ex. `1.2.840.113549.1.1.11`); a name with no known OID is node data `abusech:<plat>` `algorithm` on the cert |
+| MalwareBazaar `intelligence.downloads`, `.uploads`, `.mail` | `file:bytes` node data `abusech:bazaar` `downloads`, `uploads` (ints), `mail` (`{"<mail type>": <count>}`) |
+| YARAify `sightings` | `file:bytes` node data `abusech:yaraify` `sightings` |
+| YARAify scan task IDs | `file:bytes` node data `abusech:yaraify` `tasks` (a list) |
+| URLhaus payload `url_count` | `file:bytes` node data `abusech:urlhaus` `url_count` |
+| URLhaus payload `urlhaus_download` (the link to abuse.ch's download endpoint) | `file:bytes` node data `abusech:<plat>` `download` |
+| Vendor/VirusTotal scan scores (0-100, see `score` in [the Telepath API](api.md)) | `it:av:scan:result` node data `abusech:<plat>` `score` |
+| MalwareBazaar YARA rule `sample_cnt` (the `yara` export) | `it:app:yara:rule` node data `abusech:bazaar` `sample_count` |
+| URLhaus URL `id` (`url_id`) | `inet:url` node data `abusech:urlhaus` `id` |
+| URLhaus URL `takedown_time_seconds` | `inet:url` node data `abusech:urlhaus` `takedown` (seconds) |
+| URLhaus host `url_count` | the host's (`inet:fqdn`/`inet:ipv4`/`inet:ipv6`) node data `abusech:urlhaus` `url_count` |
+| ThreatFox `ioc_type_desc` | `it:sec:stix:indicator` node data `abusech:threatfox` `ioc_type_desc` |
+| ThreatFox `sightings` | `it:sec:stix:indicator` node data `abusech:threatfox` `sightings` |
+| ThreatFox `credits` | `it:sec:stix:indicator` node data `abusech:threatfox` `credits` (`[{"from", "amount"}]`) |
+| MalwareBazaar comment `id` | the comment `meta:note`'s node data `abusech:bazaar` `id` |
+
+```text
+// The most downloaded samples MalwareBazaar told you about.
+file:bytes +$($node.data.get("abusech:bazaar").downloads > 100)
+```
+
+Not saved: URLhaus tag and signature lookups' `url_count`/`payload_count` and `firstseen`/
+`lastseen`, which describe the query's results, not a node. These and every other field are
+still in the raw responses from `slib.abusech.admin.request`. Bulk imports write the same node
+data, but replace a node's existing `abusech:<platform>` dict instead of merging into it (see
+[Bulk imports](bulk.md#differences-from-the-storm-model)).

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 
 import synapse.tests.utils as s_tests
 from pyhatching import testing as ft
@@ -635,7 +636,7 @@ class TestStormSubmit(s_tests.SynTest):
                 self.stormHasNoWarnErr(msgs)
                 assert fake.last("post", "/samples")["files"]["file"][1] == b"MZ submitted file"
 
-            # Files bigger than one chunk are sent in pieces.
+            # Files of several Axon chunks are read whole by the service.
             byts = b"MZ" + bytes(range(256)) * 10000
             (size, big) = await core.axon.put(byts)
             msgs = await core.stormlist(
@@ -643,15 +644,29 @@ class TestStormSubmit(s_tests.SynTest):
             )
             self.stormHasNoWarnErr(msgs)
             assert fake.last("post", "/samples")["files"]["file"] == ("big.exe", byts)
-            assert not svc.uploads
+            assert not os.listdir(svc.uploaddir)
 
         async with hatchingSvc(self, conf={"hatching:maxsize": 4}) as (core, svc, fake):
             (size, sha256) = await core.axon.put(b"too big")
             msgs = await core.stormlist(
                 f"[ file:bytes=sha256:{sha256.hex()} :size={size} ] | slib.hatching.submit"
             )
-            self.stormIsInWarn("larger than the max of 4", msgs)
-            assert not svc.uploads
+            self.stormIsInWarn("more than the max of 4 bytes", msgs)
+            assert not os.listdir(svc.uploaddir)
+
+    async def test_no_axon(self):
+        # The service reads and saves files in the Axon itself: without axon:url, file
+        # submissions and downloads fail with a clear error, even though the Cortex has an Axon.
+        async with hatchingSvc(self, axon=False) as (core, svc, fake):
+            (size, sha256) = await core.axon.put(b"MZ no axon")
+            msgs = await core.stormlist(
+                f"[ file:bytes=sha256:{sha256.hex()} :size={size} ] | slib.hatching.submit"
+            )
+            self.stormIsInWarn("no axon:url configured", msgs)
+            assert fake.last("post", "/samples") is None
+            msgs = await core.stormlist(f"slib.hatching.download --sample {SID} --pcap --yield")
+            self.stormIsInWarn("no axon:url configured", msgs)
+            assert not [m for m in msgs if m[0] == "node"]
 
     async def test_submit_wait(self):
         async with hatchingSvc(self) as (core, svc, fake):

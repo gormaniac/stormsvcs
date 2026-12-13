@@ -14,7 +14,7 @@ from .fakeabusech import abusechSvc
 
 
 async def dumpNodes(core) -> dict:
-    """Every node in a Cortex as {ndef: (props without .created, tags, {(verb, n2 ndef)})}."""
+    """Every node in a Cortex as {ndef: (props without .created, tags, {(verb, n2 ndef)}, data)}."""
 
     nodes = await core.nodes(".created")
     idens = {n.iden(): n.ndef for n in nodes}
@@ -24,7 +24,8 @@ async def dumpNodes(core) -> dict:
         async for verb, n2iden in node.iterEdgesN1():
             edges.add((verb, idens.get(n2iden)))
         props = {k: v for k, v in node.props.items() if k != ".created"}
-        retn[node.ndef] = (props, dict(node.tags), edges)
+        data = {k: v async for k, v in node.iterData()}
+        retn[node.ndef] = (props, dict(node.tags), edges, data)
     return retn
 
 
@@ -100,6 +101,28 @@ class TestBuilder(s_tests.SynTest):
         assert builder.ioc(None) is None and builder.ioc({"obs": None}) is None
         assert builder.reporter(None, ("inet:fqdn", "a.com"), "urlhaus") is None
         assert builder.refNode(None, ("inet:fqdn", "a.com"), "urlhaus") is None
+
+    def test_nodedata(self):
+        # Unmodeled fields are packed as abusech:<plat> node data, merged within the import and
+        # without null values (ABUSE-ST-02).
+        builder = bulk.NodeBuilder(bulk.buildModel(), None)
+        ndef = ("inet:fqdn", "a.com")
+        builder.data(ndef, "urlhaus", {"id": "1", "takedown": None})
+        builder.data(ndef, "urlhaus", {"takedown": 5})
+        builder.data(ndef, "urlhaus", {})
+        builder.data(None, "urlhaus", {"id": "2"})
+        builder.data(ndef, "bazaar", {"x": None})
+        assert dict(builder.flush())[ndef]["nodedata"] == {
+            "abusech:urlhaus": {"id": "1", "takedown": 5}
+        }
+
+        # Every file name of a sample is a file:filepath.
+        sample = norm.normUrlhausPayload(fd.URLHAUS_PAYLOAD)
+        sample["names"].append("other.bin")
+        file = builder.sample(sample, "urlhaus")
+        nodes = dict(builder.flush())
+        assert ("file:filepath", (file[1], "other.bin")) in nodes
+        assert nodes[file]["nodedata"]["abusech:urlhaus"]["url_count"] == 1
 
     def test_arrays(self):
         # Array values only accumulate across batches for held nodes (families); the rest are

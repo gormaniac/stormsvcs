@@ -130,9 +130,12 @@ class TestModelStorm(s_tests.SynTest):
             node = (await core.nodes(f"inet:flow={flow['iden']}"))[0]
             assert node.get("dst:rdp:hostname") is None
             certnode = (await core.nodes("inet:flow -> crypto:x509:cert"))[0]
-            # The cert's bytes weren't saved, so there's no :file (or file:bytes) for them.
-            assert certnode.get("file") is None
-            self.len(0, await core.nodes(f"file:bytes=sha256:{cert['sha256']}"))
+            # :file is set even though the bytes weren't saved to the Axon (the model allows a
+            # file:bytes without its bytes in the Axon), it just has no :size.
+            assert certnode.get("file") == f"sha256:{cert['sha256']}"
+            fnodes = await core.nodes(f"file:bytes=sha256:{cert['sha256']}")
+            self.len(1, fnodes)
+            assert fnodes[0].get("size") is None
 
             cert["stored"] = True
             msgs = await core.stormlist(q, opts={"vars": {"flow": flow, "sha": sha}})

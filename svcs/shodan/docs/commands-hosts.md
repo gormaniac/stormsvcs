@@ -48,8 +48,9 @@ How a lookup works (`slib.shodan.lib.host()`):
    `GET /{ip}`. A 404 is a warning, ex. `Host lookup of 10.0.0.1 failed: No information
    available for that IP.`
 3. The host is modeled (`slib.shodan.model.host()`). A minified or InternetDB result has no
-   banners, so its ports are modeled as `tcp://` `inet:server` nodes, except the ports Shodan
-   crawls over UDP (see [model](model.md#ports-without-a-transport)).
+   banners, only port numbers, so each port's transport is a guess: the standard UDP ports are
+   modeled as `udp://` `inet:server` nodes, every other port as `tcp://` (see
+   [model](model.md#ports-without-a-transport)).
 4. With `--history` (and not InternetDB), it calls `GET /shodan/host/{ip}?history=true` and
    models only that result's banners, as historical banners: their vulns and ASN aren't
    modeled, and Shodan's tags for them go on the `inet:banner`, not the `inet:server`. A
@@ -165,7 +166,7 @@ slib.shodan.dns.lookup [--yield] [--stream-inbound]
 | Form | Request | Models | Yields with `--yield` |
 | --- | --- | --- | --- |
 | `inet:fqdn` | `GET /dns/resolve?hostnames=<fqdn>` | `inet:dns:a` or `inet:dns:aaaa`, the IP | The IP |
-| `inet:ipv4`, `inet:ipv6` | `GET /dns/reverse?ips=<ip>` | `inet:dns:rev`/`inet:dns:rev6` and an `inet:fqdn` per hostname, and the IP's `:dns:rev` set to the first hostname | The `inet:fqdn` nodes |
+| `inet:ipv4`, `inet:ipv6` | `GET /dns/reverse?ips=<ip>` | `inet:dns:rev`/`inet:dns:rev6` and an `inet:fqdn` per hostname, and the IP's `:dns:rev` set to the first hostname when the IP has no `:dns:rev` (an existing one is never replaced) | The `inet:fqdn` nodes |
 
 One request per node. Other forms are warned about and pass through (they're dropped with
 `--yield`). A hostname Shodan can't resolve, or an IP without hostnames, models nothing.

@@ -167,7 +167,7 @@ models certificates, deconflicted by SHA-256: `crypto:x509:cert=({"sha256": <sha
 | Prop | Value |
 | --- | --- |
 | `:sha256`, `:sha1`, `:md5` | Hashes of the DER. |
-| `:file` | `sha256:<sha256>`, only when the DER was uploaded to the Axon (an Axon and file extraction on). |
+| `:file` | `sha256:<sha256>` of the DER, always. The `file:bytes` may name bytes the Axon doesn't hold (no `axon:url`, or `--no-files`), in which case it has no `:size`. The model allows this. |
 | `:serial` | Even-length hex (two's complement if negative). |
 | `:version` | X.509 version value. |
 | `:subject`, `:issuer` | RFC 4514 strings. |

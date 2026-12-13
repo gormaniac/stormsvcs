@@ -105,10 +105,11 @@ inet:ipv4=8.8.8.8 -> inet:server -(uses)> it:prod:softver
 
 ### Ports without a transport
 
-Minified host lookups and InternetDB only list port numbers. Most are TCP, so each port is
-modeled as `tcp://<ip>:<port>` (`norm.tcpPorts()`), except the ports Shodan crawls over UDP
-(`norm.UDP_PORTS`), whose transport is unknown and which are skipped: 53, 67, 69, 123, 137,
-161, 177, 500, 520, 623, 1194, 1434, 1604, 1812, 1900, 2123, 3283, 3478, 3671, 3702, 4500,
+Minified host lookups and InternetDB only list port numbers, without a transport, so **the
+transport is a guess**. The standard UDP ports Shodan crawls over UDP (`norm.UDP_PORTS`) are
+guessed to be UDP and modeled as `udp://<ip>:<port>` (`norm.udpPorts()`), and every other port
+is guessed to be TCP and modeled as `tcp://<ip>:<port>` (`norm.tcpPorts()`). The UDP ports
+are 53, 67, 69, 123, 137, 161, 177, 500, 520, 623, 1194, 1434, 1604, 1812, 1900, 2123, 3283, 3478, 3671, 3702, 4500,
 5060, 5093, 5351, 5353, 5683, 10001, 11211, 17185, 27015, 30718 and 47808. Banners always have
 a transport, so this only applies to bare ports.
 
@@ -235,7 +236,7 @@ meta:event:title^="tcp/22" -(refs)> inet:banner
 | --- | --- |
 | `slib.shodan.dns.domain` | `inet:dns:a`, `inet:dns:aaaa`, `inet:dns:cname`, `inet:dns:mx`, `inet:dns:ns`, `inet:dns:txt` of `(<fqdn>, <value>)`, and `inet:dns:soa` deconflicted by `{"fqdn": <fqdn>, "ns": <value>}`. `<fqdn>` is `<subdomain>.<domain>`, or the domain. `.seen` is the record's `last_seen`. Also the domain's `inet:fqdn` (tagged) and each subdomain's. |
 | `slib.shodan.dns.lookup` of a hostname | `inet:dns:a`/`inet:dns:aaaa` of `(<fqdn>, <ip>)`, and the IP |
-| `slib.shodan.dns.lookup` of an IP | `inet:dns:rev`/`inet:dns:rev6` and an `inet:fqdn` per hostname, and the IP's `:dns:rev` set to the first hostname |
+| `slib.shodan.dns.lookup` of an IP | `inet:dns:rev`/`inet:dns:rev6` and an `inet:fqdn` per hostname, and the IP's `:dns:rev` set to the first hostname when the IP has no `:dns:rev` (an existing one is never replaced: Shodan's reverse DNS is its own data, not an authoritative lookup) |
 
 These are the only `inet:dns:a`/`aaaa` nodes the package makes.
 

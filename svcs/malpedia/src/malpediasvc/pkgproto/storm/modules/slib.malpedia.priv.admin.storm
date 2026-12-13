@@ -8,6 +8,8 @@
 init {
     $svc = $lib.service.get("slib.malpedia")
     $cronglobal = "slib:malpedia:cron"
+    $oldglobal = "slib:malpedia:tag:old"
+    $model = $lib.import(slib.malpedia.model)
 }
 
 // ---- The sync cron job ----
@@ -93,11 +95,106 @@ function tagSettings() {
     }))
 }
 
+// The prefixes in effect (the model's defaults for unset globals, see slib.malpedia.model.conf).
+function _current() {
+    $s = $tagSettings()
+    if ($s.prefix = null) { $s.prefix = "rep.malpedia" }
+    if ($s.tlp = null) { $s.tlp = `{$s.prefix}.tlp` }
+    return($s)
+}
+
+// The old prefixes slib.malpedia.admin.tags replaced: {"prefix": [...], "tlp": [...]}, for
+// slib.malpedia.admin.tags.cleanup.
+function oldTagPrefixes() {
+    $old = $lib.globals.get($oldglobal)  // noqa: R005
+    if (not $old) { $old = ({"prefix": [], "tlp": []}) }
+    return($old)
+}
+
+function _setOld(name, prefixes) {
+    $old = $oldTagPrefixes()
+    $old.$name = $prefixes
+    $lib.globals.set($oldglobal, $old)  // noqa: R005
+    return()
+}
+
 // Set a tag prefix (name is prefix or tlp) to a normalized syn:tag (see slib.malpedia.admin.tags).
+// The prefix it replaces is recorded for slib.malpedia.admin.tags.cleanup. Nodes aren't retagged.
 function setTagPrefix(name, prefix) {
     $norm = $lib.cast(syn:tag, $prefix)
+    $was = $_current().$name
+    if ($was != $norm) {
+        $prefixes = ([])
+        for $p in $oldTagPrefixes().$name {
+            if ($p != $was and $p != $norm) { $prefixes.append($p) }
+        }
+        $prefixes.append($was)
+        $_setOld($name, $prefixes)
+    }
     $lib.globals.set(`slib:malpedia:tag:{$name}`, $norm)  // noqa: R005
     return($norm)
+}
+
+// The nodes slib.malpedia modeled (-(seen)> by the malpedia meta:source) that have a tag,
+// limited to form if given.
+function _tagged(tag, form=(null)) {
+    $src = $model.sourceIden()
+    $nodes = ([])
+    for $n in $_lift($tag, $src) {
+        if ($form = null or $n.form() = $form) { $nodes.append($n) }
+    }
+    return($nodes)
+}
+
+function _lift(tag, src) {
+    #$tag +{ <(seen)- meta:source=$src }
+    emit $node
+}
+
+// Remove slib.malpedia's tags under old prefixes from the nodes it modeled in the current
+// view (see slib.malpedia.admin.tags.cleanup). prefixes and tlps default to the recorded old
+// prefixes. Without apply, nothing changes. Returns [{"kind", "prefix", "tag", "nodes"}, ...]
+// for every tag with nodes, and "skipped" prefixes that are in use.
+function cleanupTags(prefixes=(null), tlps=(null), apply=(false)) {
+    $cur = $_current()
+    $old = $oldTagPrefixes()
+    if ($prefixes = null) { $prefixes = $old.prefix }
+    if ($tlps = null) { $tlps = $old.tlp }
+
+    $retn = ({"tags": [], "skipped": []})
+    $todo = ([])
+    for $p in $prefixes {
+        $p = $lib.cast(syn:tag, $p)
+        if ($p = $cur.prefix or $p = $cur.tlp) { $retn.skipped.append($p) continue }
+        for $sfx in (threat, mal, removed) { $todo.append((prefix, $p, `{$p}.{$sfx}`, (null))) }
+    }
+    for $t in $tlps {
+        $t = $lib.cast(syn:tag, $t)
+        if ($t = $cur.tlp or $t = $cur.prefix) { $retn.skipped.append($t) continue }
+        $todo.append((tlp, $t, $t, "it:app:yara:rule"))
+    }
+
+    $done = ({"prefix": $lib.set(), "tlp": $lib.set()})
+    for ($kind, $p, $tag, $form) in $todo {
+        $nodes = $_tagged($tag, form=$form)
+        if $nodes {
+            $retn.tags.append(({"kind": $kind, "prefix": $p, "tag": $tag, "nodes": $lib.len($nodes)}))
+        }
+        if $apply {
+            for $n in $nodes { $model.delTag($n, $tag) }
+            $done.$kind.add($p)
+        }
+    }
+
+    // A cleaned prefix isn't recorded as old anymore.
+    if $apply {
+        for $kind in (prefix, tlp) {
+            $keep = ([])
+            for $p in $old.$kind { if (not $done.$kind.has($p)) { $keep.append($p) } }
+            $_setOld($kind, $keep)
+        }
+    }
+    return($retn)
 }
 
 // ---- Views ----

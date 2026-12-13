@@ -1,0 +1,29 @@
+init {
+    $admin = $lib.import(slib.malpedia.priv.admin)
+    $name = "slib.malpedia.admin.tags.cleanup"
+
+    $prefixes = (null)
+    $tlps = (null)
+    if ($cmdopts.prefix or $cmdopts.tlp_prefix) {
+        $prefixes = $cmdopts.prefix
+        $tlps = $cmdopts.tlp_prefix
+    }
+
+    $retn = $admin.cleanupTags(prefixes=$prefixes, tlps=$tlps, apply=$cmdopts.apply)
+    for $p in $retn.skipped {
+        $lib.warn(`{$name}: Not cleaning up {$p}, it's a prefix slib.malpedia uses now.`)
+    }
+    if (not $retn.tags) {
+        $lib.print(`{$name}: No tags to remove under the old prefixes.`)
+    }
+    for $t in $retn.tags {
+        if $cmdopts.apply {
+            $lib.print(`{$name}: Removed #{$t.tag} (and the tags under it) from {$t.nodes} nodes.`)
+        } else {
+            $lib.print(`{$name}: Would remove #{$t.tag} (and the tags under it) from {$t.nodes} nodes.`)
+        }
+    }
+    if ($retn.tags and not $cmdopts.apply) {
+        $lib.print(`{$name}: Dry run, nothing was changed. Use --apply to remove these tags.`)
+    }
+}

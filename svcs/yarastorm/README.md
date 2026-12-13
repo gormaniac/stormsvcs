@@ -12,8 +12,9 @@ pulled from the configured Axon) against every rule saved in the service.
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `axon_url` | string | none | The Telepath URL of the Axon that files are pulled from for scanning. Without it, `slib.yara.scan` warns for every file. |
-| `rule_dir` | string | `rules/` | The directory compiled rules are saved in. A relative path is relative to the service's storage directory (`dirn`), an absolute path is used as is. |
+| `rule_dir` | string | `rules/` | The directory compiled rules are saved in. A path relative to the service's storage directory (`dirn`). It must stay inside `dirn`: the service refuses to start if it's an absolute path or has a `..` component. |
 | `max_size` | integer | none | The largest file, in bytes, that is pulled from the Axon to scan. Larger files are skipped with a warning. No limit when unset. |
+| `fetch_timeout` | integer | `300` | The number of seconds pulling one file from the Axon (size check and download) may take. A pull that takes longer is abandoned and warned about for that file. |
 | `scan_timeout` | integer | `60` | The number of seconds one rule may spend scanning one file. A scan that takes longer is abandoned and warned about for that rule. |
 
 Like any Synapse Cell, these can be set in the service's `cell.yaml` or with environment variables,
@@ -38,6 +39,10 @@ log, and every scan warns about it for that rule until `slib.yara.sync` recompil
 - `slib.yara.admin` (service) - the service user that the Cortex connects to the service with needs
   this permission on the service to compile and remove rules. The service's `root` user, which is
   what most deployments connect as, already has it. Checking a rule and scanning don't need it.
+
+Removing rules from the service (`slib.yara.disable`, and `slib.yara.sync` removing rule files
+that aren't enabled) needs `slib.yara.admin`, the same permission as adding them: there is no
+separate delete permission.
 
 Users also need the `service.get` permission for the slib.yara service, and these node permissions:
 

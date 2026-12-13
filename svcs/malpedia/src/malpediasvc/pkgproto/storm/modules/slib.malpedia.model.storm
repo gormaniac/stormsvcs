@@ -28,6 +28,9 @@ init {
 
 // ---- Settings ----
 
+// The guid of the malpedia meta:source.
+function sourceIden() { return($sourceGuid) }
+
 // The malpedia meta:source, created in the current view if it isn't there yet.
 function source() {
     [ meta:source=$sourceGuid
@@ -42,22 +45,23 @@ function source() {
 // ou:org and the YARA meta:ruleset. It also makes sure the malpedia meta:source is in the view.
 //
 // old is the {"prefix", "tlp"} the view was last synced with (see slib.malpedia.priv.sync). If
-// a prefix changed since, the old one is returned as oldprefix/oldtlp, so the model removes
-// the tags it added under it, and "changed" is true.
+// a prefix changed since, "changed" is true, so the sync models every record again with the
+// new tags. The tags added under the old prefix are kept: removing them is up to an admin,
+// with slib.malpedia.admin.tags.cleanup. oldprefix, oldtlp, and oldremoved are always null
+// (the model's old-tag removal is off).
 function conf(old=(null)) {
     $prefix = $lib.globals.get("slib:malpedia:tag:prefix")  // noqa: R005
     if ($prefix = null) { $prefix = "rep.malpedia" }
     $tlp = $lib.globals.get("slib:malpedia:tag:tlp")  // noqa: R005
     if ($tlp = null) { $tlp = `{$prefix}.tlp` }
 
+    $changed = (false)
+    if $old {
+        if ($old.prefix and $old.prefix != $prefix) { $changed = (true) }
+        if ($old.tlp and $old.tlp != $tlp) { $changed = (true) }
+    }
     $oldprefix = (null)
     $oldtlp = (null)
-    if $old {
-        if ($old.prefix and $old.prefix != $prefix) { $oldprefix = $old.prefix }
-        if ($old.tlp and $old.tlp != $tlp) { $oldtlp = $old.tlp }
-    }
-    $changed = (false)
-    if ($oldprefix or $oldtlp) { $changed = (true) }
 
     $source()
     $org = $lib.gen.orgByName(malpedia)  // noqa: R005

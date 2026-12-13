@@ -726,10 +726,10 @@ def normBanner(banner: dict) -> dict:
 
 
 # Ports whose service Shodan crawls over UDP, and that are usually UDP (some over TCP too). A bare
-# port, from a minified host lookup or InternetDB, has no transport, so no inet:server is modeled
-# for these: guessing TCP would make a false server, ex. tcp://8.8.8.8:53 for DNS over UDP. See
-# tcpPorts(). Banners have a transport, which is used instead. Ports usually open on both TCP and
-# UDP, ex. 111 (portmapper), aren't listed, since TCP is right for them.
+# port, from a minified host lookup or InternetDB, has no transport, so it's guessed: these ports
+# are guessed to be UDP (udpPorts()), every other port TCP (tcpPorts()). Banners have a transport,
+# which is used instead. Ports usually open on both TCP and UDP, ex. 111 (portmapper), aren't
+# listed, since TCP is the better guess for them.
 UDP_PORTS = frozenset(
     (
         53,  # DNS
@@ -768,22 +768,32 @@ UDP_PORTS = frozenset(
 )
 
 
-def tcpPorts(ports: Any) -> list[int]:
-    """The bare ports (with no transport) that are modeled as TCP servers.
-
-    Minified host lookups and InternetDB only list port numbers. Most are TCP, but the ports
-    Shodan crawls over UDP (``UDP_PORTS``) are left out, since their transport is unknown.
-    """
-
+def _barePorts(ports: Any) -> set[int]:
     retn = set()
     for port in _list(ports):
         try:
             port = int(port)
         except (TypeError, ValueError):
             continue
-        if 0 <= port <= 65535 and port not in UDP_PORTS:
+        if 0 <= port <= 65535:
             retn.add(port)
-    return sorted(retn)
+    return retn
+
+
+def tcpPorts(ports: Any) -> list[int]:
+    """The bare ports (with no transport) that are guessed to be TCP.
+
+    Minified host lookups and InternetDB only list port numbers, so the transport is a guess:
+    every port not in ``UDP_PORTS`` is guessed to be TCP.
+    """
+
+    return sorted(p for p in _barePorts(ports) if p not in UDP_PORTS)
+
+
+def udpPorts(ports: Any) -> list[int]:
+    """The bare ports (with no transport) that are guessed to be UDP: the ones in ``UDP_PORTS``."""
+
+    return sorted(p for p in _barePorts(ports) if p in UDP_PORTS)
 
 
 def normHost(host: dict) -> dict:
@@ -810,6 +820,7 @@ def normHost(host: dict) -> dict:
         "tags": _list(host.get("tags")),
         "ports": sorted(set(_list(host.get("ports")))),
         "tcp_ports": tcpPorts(host.get("ports")),
+        "udp_ports": udpPorts(host.get("ports")),
         "cpes": [],
         "vulns": list(vulns.values()),
         "location": normLocation(host),
@@ -832,6 +843,7 @@ def normInternetDb(data: dict) -> dict:
         "tags": _list(data.get("tags")),
         "ports": sorted(set(_list(data.get("ports")))),
         "tcp_ports": tcpPorts(data.get("ports")),
+        "udp_ports": udpPorts(data.get("ports")),
         "cpes": normCpes(data.get("cpes")),
         "vulns": normVulns(data.get("vulns")),
         "location": None,

@@ -1,9 +1,9 @@
 """The slib.hatching service.
 
 Every Hatching Triage API endpoint has a method on ``HatchingSvc``, built on the
-pyhatching client. These methods return the API's data as plain dicts (or bytes,
-for downloads) and raise ``HatchingApiError`` on failure. ``HatchingCellApi`` wraps
-them in the standard ``TelepathRetn`` convention for Storm.
+pyhatching client. These methods return the API's data as plain dicts and raise ``HatchingApiError`` on failure. Files to submit are read from
+the Axon (``axon:url``) by the service, and downloads are saved to it, so file bytes never pass
+through Storm. ``HatchingCellApi`` wraps them in the standard ``TelepathRetn`` convention for Storm.
 """
 
 import asyncio
@@ -11,7 +11,6 @@ import collections
 import contextlib
 import os
 import shutil
-import time
 import urllib.parse
 from collections.abc import AsyncIterator
 from typing import Any
@@ -20,7 +19,10 @@ import pyhatching
 import pyhatching.errors as p_errors
 import pyhatching.utils as p_utils
 import synapse.common as s_common
+import synapse.exc as s_exc
 import synapse.lib.cell as s_cell
+import synapse.lib.coro as s_coro
+import synapse.telepath as s_telepath
 from pyhatching import base as p_base
 
 from . import norm
@@ -42,11 +44,8 @@ MAX_CLIENTS = 32
 MAX_RESULTS = 1000
 """The most samples a search or sample listing returns (a limit of 0 means this many)."""
 
-MAX_UPLOADS = 16
-"""The most file uploads (see ``submitFileInit``) kept open at once, the oldest is dropped."""
-
-UPLOAD_TTL = 3600
-"""Seconds an idle file upload is kept before it's dropped."""
+AXON_TIMEOUT = 30
+"""Seconds to wait for the Axon connection before a submission or download fails."""
 
 WAIT_RETRY = 2
 """Seconds ``wait`` pauses before re-opening a sample's events stream that closed early."""
@@ -69,13 +68,6 @@ def dump(obj: Any) -> Any:
     if isinstance(obj, p_base.TriageModel):
         return obj.model_dump(mode="json", by_alias=True, exclude_none=True)
     return obj
-
-
-def appendFile(path: str, byts: bytes, mode: str = "ab") -> None:
-    """Write bytes to the end of a file (``mode="wb"`` to create or empty it)."""
-
-    with open(path, mode) as fd:
-        fd.write(byts)
 
 
 def profileList(profiles: list | None) -> list[dict] | None:
@@ -130,6 +122,23 @@ class HatchingSvc(s_cell.Cell):
             "default": 104857600,
             "description": "The largest file, in bytes, the service will submit or download.",
         },
+        "axon:url": {
+            "type": "string",
+            "description": (
+                "The Telepath URL of the Cortex's Axon. The service reads files to submit from "
+                "it, and saves downloads (samples, pcaps, dropped files, archives) to it. "
+                "Submitting files and downloads fail without it."
+            ),
+        },
+        "hatching:axon:timeout": {
+            "type": "integer",
+            "default": 900,
+            "minimum": 1,
+            "description": (
+                "Seconds before reading a file from the Axon, or saving a download to it, is "
+                "stopped."
+            ),
+        },
     }
 
     async def __anit__(self, dirn, *args, **kwargs):
@@ -143,15 +152,18 @@ class HatchingSvc(s_cell.Cell):
         # How many calls are using each client, so evicted clients are only closed once idle.
         self.inuse: collections.Counter = collections.Counter()
         self.retired: set[pyhatching.PyHatchingClient] = set()
-        # File uploads in progress (see submitFileInit), by ID: {"path": str, "size": int,
-        # "time": float}. Each is spooled to a file in uploaddir, not held in memory.
-        self.uploads: collections.OrderedDict[str, dict] = collections.OrderedDict()
+        # Files being submitted are saved here from the Axon, and deleted once sent.
         self.uploaddir = os.path.join(self.dirn, "tmp", "uploads")
-        # Uploads don't survive a restart, so drop any a previous run left behind.
+        # A previous run's leftovers (ex. it was killed mid-submission) are deleted.
         shutil.rmtree(self.uploaddir, ignore_errors=True)
         s_common.gendir(self.uploaddir)
         self.onfini(self._closeClients)
-        self.onfini(self._dropUploads)
+
+        # One Telepath client for every transfer, it reconnects on its own if the Axon goes away.
+        self.axon: s_telepath.Client | None = None
+        if url := self.conf.get("axon:url"):
+            self.axon = await s_telepath.Client.anit(url)
+            self.onfini(self.axon)
 
     async def _closeClients(self) -> None:
         for client in list(self.clients.values()) + list(self.retired):
@@ -472,69 +484,79 @@ class HatchingSvc(s_cell.Cell):
         req = self._submitReq("import", url=str(sample).strip())
         return await self._call(apikey, "submit_sample", req)
 
-    def _dropUpload(self, upload: str) -> None:
-        """Forget a file upload and delete its spooled file."""
+    # ---- The Axon ----
 
-        item = self.uploads.pop(upload, None)
-        if item is not None:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(item["path"])
+    async def _axonProxy(self) -> Any:
+        """The Axon's Telepath proxy, waiting up to ``AXON_TIMEOUT`` seconds to connect."""
 
-    async def _dropUploads(self) -> None:
-        for upload in list(self.uploads):
-            self._dropUpload(upload)
+        if self.axon is None:
+            raise HatchingApiError(
+                "The slib.hatching service has no axon:url configured, so it can't read files "
+                "from (or save files to) the Axon. Ask an admin to set it."
+            )
+        try:
+            return await self.axon.proxy(timeout=AXON_TIMEOUT)
+        except TimeoutError:
+            raise HatchingApiError(
+                f"Unable to connect to the Axon within {AXON_TIMEOUT} seconds."
+            ) from None
+        except Exception as err:
+            raise HatchingApiError(f"Unable to connect to the Axon: {err}") from None
 
-    def _pruneUploads(self) -> None:
-        """Drop file uploads that have been idle for longer than ``UPLOAD_TTL``."""
+    async def _axonTimed(self, coro, what: str) -> Any:
+        """Await an Axon transfer, bounded by ``hatching:axon:timeout``."""
 
-        now = time.monotonic()
-        for upload, item in list(self.uploads.items()):
-            if now - item["time"] > UPLOAD_TTL:
-                self._dropUpload(upload)
+        timeout = self.conf.get("hatching:axon:timeout")
+        try:
+            return await asyncio.wait_for(coro, timeout=timeout)
+        except HatchingApiError:
+            raise
+        except TimeoutError:
+            raise HatchingApiError(
+                f"{what} took longer than {timeout} seconds (hatching:axon:timeout)."
+            ) from None
+        except s_exc.NoSuchFile:
+            raise HatchingApiError(f"{what} failed, the file is not in the Axon.") from None
+        except s_exc.SynErr as err:
+            raise HatchingApiError(f"{what} failed: {err.get('mesg') or err}") from None
 
-    async def submitFileInit(self) -> str:
-        """Start a file upload, returning its ID.
+    async def _fetch(self, axon: Any, sha256: str, path: str) -> int:
+        """Save a file from the Axon to ``path``, checking its size first. Returns the size."""
 
-        Send the file with ``submitFileChunk`` then submit it with ``submitFile``. This keeps
-        each Telepath call small, instead of sending the whole file in one request. The chunks
-        are spooled to a file in the service's storage directory, not held in memory.
-        """
+        byts = s_common.uhex(sha256)
+        size = await axon.size(byts)
+        if size is None:
+            raise HatchingApiError(f"The Axon doesn't have {sha256}.")
+        if size > self.maxsize:
+            raise HatchingApiError(
+                f"The file {sha256} is {size} bytes, more than the max of {self.maxsize} bytes "
+                "(hatching:maxsize)."
+            )
+        # Opened here, not in a thread, so a cancelled call can't create the file after cleanup.
+        with open(path, "wb") as fd:  # noqa: ASYNC230 - a write per Axon chunk
+            async for chunk in axon.get(byts):
+                await s_coro.executor(fd.write, chunk)
+        return size
 
-        self._pruneUploads()
-        upload = s_common.guid()
-        path = os.path.join(self.uploaddir, upload)
-        # Written in place, not in an executor: with no await between creating the file and
-        # tracking it, a cancelled call can't leave an untracked file behind.
-        appendFile(path, b"", "wb")
-        self.uploads[upload] = {"path": path, "size": 0, "time": time.monotonic()}
-        while len(self.uploads) > MAX_UPLOADS:
-            self._dropUpload(next(iter(self.uploads)))
-        return upload
+    async def _save(self, chunks: AsyncIterator[bytes], what: str) -> dict:
+        """Upload a download's chunks to the Axon, returning ``{"sha256", "size"}``."""
 
-    def _upload(self, upload: str) -> dict:
-        item = self.uploads.get(upload)
-        if item is None:
-            raise HatchingApiError("The file upload doesn't exist, it may have expired.")
-        return item
+        axon = await self._axonProxy()
 
-    async def submitFileChunk(self, upload: str, byts: bytes) -> int:
-        """Add the next chunk of a file to an upload, returning the upload's size so far."""
+        async def put():
+            async with await axon.upload() as upfd:
+                async for chunk in chunks:
+                    await upfd.write(chunk)
+                size, sha256 = await upfd.save()
+            return {"sha256": s_common.ehex(sha256), "size": size}
 
-        item = self._upload(upload)
-        if item["size"] + len(byts) > self.maxsize:
-            self._dropUpload(upload)
-            raise HatchingApiError(f"The file is larger than the max of {self.maxsize} bytes.")
-        # Written in place, not in an executor (a chunk is at most a few MB). With no await
-        # between the checks above and the write, a submitFile for this upload can't run before
-        # the chunk is on disk, and a cancelled or evicted upload can't have its file recreated.
-        appendFile(item["path"], byts)
-        item["size"] += len(byts)
-        item["time"] = time.monotonic()
-        return item["size"]
+        return await self._axonTimed(put(), f"Saving {what} to the Axon")
+
+    # ---- Submissions ----
 
     async def submitFile(
         self,
-        upload: str,
+        sha256: str,
         name: str,
         interactive: bool = False,
         password: str | None = None,
@@ -545,33 +567,40 @@ class HatchingSvc(s_cell.Cell):
         geolocation: str | None = None,
         apikey: str | None = None,
     ) -> dict:
-        """POST /v0/samples - submit a file sent with ``submitFileInit``/``submitFileChunk``.
+        """POST /v0/samples - submit a file the service reads from the Axon by its SHA256.
 
-        The upload is done with either way, it's deleted once this returns. pyhatching reads
-        the spooled file into memory to send it (its API takes bytes or a path, not a stream).
+        The file is saved to the service's storage directory (deleted once this returns), then
+        sent from there. pyhatching reads it into memory to send it (its API takes bytes or a
+        path, not a stream), up to ``hatching:maxsize``.
         """
 
-        item = self._upload(upload)
-        # Taken out of the open uploads, so it can't be evicted while it's being sent.
-        del self.uploads[upload]
+        sha256 = str(sha256).strip().lower()
+        if len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
+            raise HatchingApiError(f"Invalid SHA256: {sha256!r}")
+        # Checked before reading the file, so a bad option doesn't cost a download.
+        req = self._submitReq(
+            "file",
+            name=name or "sample",
+            interactive=interactive,
+            password=password,
+            profiles=profiles,
+            tags=tags,
+            timeout=timeout,
+            network=network,
+            geolocation=geolocation,
+        )
+        axon = await self._axonProxy()
+        path = os.path.join(self.uploaddir, s_common.guid())
         try:
-            if not item["size"]:
-                raise HatchingApiError("The file is empty.")
-            req = self._submitReq(
-                "file",
-                name=name or "sample",
-                interactive=interactive,
-                password=password,
-                profiles=profiles,
-                tags=tags,
-                timeout=timeout,
-                network=network,
-                geolocation=geolocation,
+            size = await self._axonTimed(
+                self._fetch(axon, sha256, path), f"Reading {sha256} from the Axon"
             )
-            return await self._call(apikey, "submit_sample", req, item["path"])
+            if not size:
+                raise HatchingApiError("The file is empty.")
+            return await self._call(apikey, "submit_sample", req, path)
         finally:
             with contextlib.suppress(FileNotFoundError):
-                os.unlink(item["path"])
+                os.unlink(path)
 
     async def wait(self, sample: str, timeout: float = 600, apikey: str | None = None) -> dict:
         """Wait (up to ``timeout`` seconds) for a sample's analysis to finish, using its events.
@@ -789,29 +818,31 @@ class HatchingSvc(s_cell.Cell):
                     )
         return {"files": ret, "errors": errors}
 
-    # ---- Downloads (async generators of byte chunks) ----
+    # ---- Downloads (saved to the Axon by the service) ----
 
-    async def downloadSample(self, sample: str, apikey: str | None = None) -> AsyncIterator[bytes]:
-        """GET /v0/samples/{id}/sample"""
+    async def downloadSample(self, sample: str, apikey: str | None = None) -> dict:
+        """GET /v0/samples/{id}/sample - save it to the Axon, returning ``{sha256, size}``."""
         sid = await self.resolve(sample, apikey)
-        async for chunk in self._bytes(apikey, "iter_sample", sid):
-            yield chunk
+        return await self._save(self._bytes(apikey, "iter_sample", sid), f"sample {sid}")
 
     async def downloadTaskFile(
         self, sample: str, task: str, name: str, apikey: str | None = None
-    ) -> AsyncIterator[bytes]:
-        """GET /v0/samples/{id}/{task}/{name} - ex. dump.pcap, dump.pcapng, or a dumped file."""
+    ) -> dict:
+        """GET /v0/samples/{id}/{task}/{name} - ex. dump.pcap, dump.pcapng, or a dumped file.
+
+        Saved to the Axon, returning ``{sha256, size}``.
+        """
         sid = await self.resolve(sample, apikey)
-        async for chunk in self._bytes(apikey, "iter_task_file", sid, task, name):
-            yield chunk
+        chunks = self._bytes(apikey, "iter_task_file", sid, task, name)
+        return await self._save(chunks, f"{sid}/{task}/{name}")
 
     async def downloadArchive(
         self, sample: str, fmt: str = "tar", apikey: str | None = None
-    ) -> AsyncIterator[bytes]:
-        """GET /v0/samples/{id}/archive (tar) or /archive.zip"""
+    ) -> dict:
+        """GET /v0/samples/{id}/archive (tar) or /archive.zip - saved to the Axon, see above."""
         sid = await self.resolve(sample, apikey)
-        async for chunk in self._bytes(apikey, "iter_sample_archive", sid, fmt):
-            yield chunk
+        chunks = self._bytes(apikey, "iter_sample_archive", sid, fmt)
+        return await self._save(chunks, f"the {fmt} archive of {sid}")
 
     # ---- Profiles ----
 

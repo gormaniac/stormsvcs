@@ -25,7 +25,8 @@ queried like any other data.
   and OS, match counts and addresses) in its `slib:capa` node data. A rescan replaces the
   earlier results.
 - **Idempotent scans**: a file already scanned with the same rules, custom rules, `--format`,
-  `--os` and tag settings is skipped unless `--force` is used.
+  `--os` is skipped unless `--force` is used, even after a tag prefix change
+  (`slib.capa.admin.tags.migrate` moves the tags without a rescan).
 - **Custom rules**: users write capa rules as `meta:rule` nodes with `:type=capa.custom`, and
   every scan uses them together with the official rules. See [Custom rules](custom-rules.md).
 - **Files never pass through Storm**: the service pulls file bytes from the Axon itself, by

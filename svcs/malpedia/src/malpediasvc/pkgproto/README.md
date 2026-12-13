@@ -69,7 +69,7 @@ Every node is linked `meta:source (malpedia) -(seen)> node`, in every view (the 
 | `rep.malpedia.tlp.<tlp>` | YARA rules, by the TLP Malpedia published them under. |
 | `rep.malpedia.removed` | Actors, families, and YARA rules Malpedia removed (they're never deleted). |
 
-IDs are normalized like Synapse tag parts, ex. `[vault_7_8]` becomes `vault_7_8`. The prefixes are configurable with `slib.malpedia.admin.tags`. The TLP prefix is its own setting (`rep.malpedia.tlp` by default, set when the service is added), so changing `--prefix` doesn't move it: use `--tlp-prefix` too. The next sync in each view after a prefix change models every record again with the new tags, and removes the tags it added under the old prefix (if a record fails to model, the next sync does it all again). Removed records (tagged `removed`, not in Malpedia anymore) aren't modeled again, so they keep their old tags.
+IDs are normalized like Synapse tag parts, ex. `[vault_7_8]` becomes `vault_7_8`. The prefixes are configurable with `slib.malpedia.admin.tags`. The TLP prefix is its own setting (`rep.malpedia.tlp` by default, set when the service is added), so changing `--prefix` doesn't move it: use `--tlp-prefix` too. The next sync in each view after a prefix change models every record again to add the new tags (if a record fails to model, the next sync does it all again). A prefix change never removes tags: nodes keep the tags they got under the old prefix. Removing them is an admin's choice, with `slib.malpedia.admin.tags.cleanup` (a dry run unless `--apply` is used, see its help). Removed records (tagged `removed`, not in Malpedia anymore) aren't modeled again, so they don't get the new tags.
 
 #### Updates and removals
 
@@ -83,7 +83,7 @@ A record that fails to model isn't marked synced, so the next sync tries it agai
 
 - Articles were linked with `-(about)>` edges, which the data model doesn't declare for `media:news`. Syncs now use `-(refs)>`, and replace the `-(about)>` edge of every article they model. Run `slib.malpedia.sync --full --no-pull` once per view to replace them all.
 - Views synced in a view without the `malpedia` `meta:source` have no `-(seen)>` edges. `slib.malpedia.sync --full --no-pull` adds them.
-- The tag prefixes a view was synced with weren't recorded, so the old tags from a prefix change before the upgrade aren't removed.
+- Before 0.5.0, a sync after a prefix change removed the tags under the old prefix. It doesn't anymore, use `slib.malpedia.admin.tags.cleanup`. Prefixes replaced before 0.5.0 weren't recorded, so pass them with `--prefix`/`--tlp-prefix`.
 - Early 0.2.x builds didn't record when they last downloaded every YARA rule, so after upgrading from one of those, the first pull that downloads anything (Malpedia's version changed, or `--force`) downloads every rule, unless `malpedia:yara:fullage` is `0`. After upgrading from a later 0.2.x build, the usual `malpedia:yara:fullage` schedule carries on.
 
 ## Installation
@@ -122,11 +122,12 @@ Adding the service again (`service.del` then `service.add`) runs all of the abov
 | Command | Permission | Description |
 | --- | --- | --- |
 | `slib.malpedia.sync [--full] [--no-pull] [--force]` | `slib.malpedia.sync` (`--force`: `slib.malpedia.admin`) | Pull (if due) and model the changes into the current view. `--force` pulls now, downloads every YARA rule, and skips the shrink guard and the refusal of a rejected version. It does nothing with `--no-pull`. |
-| `slib.malpedia.refresh [--actor <id>] [--family <id>] [--yield] [--no-limit]` | `slib.malpedia.sync` (`--no-limit`: `slib.malpedia.admin`) | Get actors/families straight from Malpedia (2-3 requests each) and model them, between daily syncs. Also takes Malpedia `risk:threat` / `risk:tool:software` nodes. Refreshes each one once, and at most 25 per run unless `--no-limit` is used. It sets Malpedia's values, but doesn't undo anything (the daily sync does). |
+| `slib.malpedia.refresh [--actor <id>] [--family <id>] [--yield] [--no-limit]` | `slib.malpedia.sync` (`--no-limit`: `slib.malpedia.admin`) | Get actors/families straight from Malpedia (2-3 requests each) and model them, between daily syncs. Also takes Malpedia `risk:threat` / `risk:tool:software` nodes. Refreshes each one once. **One run gets at most 100 actors and families in all**, unless an admin (`slib.malpedia.admin`) uses `--no-limit`. It sets Malpedia's values, but doesn't undo anything (the daily sync does). |
 | `slib.malpedia.search <text> [--actors] [--families] [--yield]` | `slib.malpedia.user` | Search actor and family names and synonyms. |
 | `slib.malpedia.status` | `slib.malpedia.user` | The snapshot's Malpedia version, counts, and the view's sync state. |
 | `slib.malpedia.admin.schedule [--period <period>] [--enable/--disable/--delete]` | `slib.malpedia.admin` | Manage the sync cron job. |
-| `slib.malpedia.admin.tags [--prefix <tag>] [--tlp-prefix <tag>]` | `slib.malpedia.admin` | Change the tag prefixes (they must be valid tag names, and `--prefix` doesn't move the TLP prefix). Each view's next sync applies them, and removes the old tags. |
+| `slib.malpedia.admin.tags [--prefix <tag>] [--tlp-prefix <tag>]` | `slib.malpedia.admin` | Change the tag prefixes (they must be valid tag names, and `--prefix` doesn't move the TLP prefix). Each view's next sync adds the new tags. It doesn't remove the old ones, see `slib.malpedia.admin.tags.cleanup`. |
+| `slib.malpedia.admin.tags.cleanup [--prefix <tag>] [--tlp-prefix <tag>] [--apply]` | `slib.malpedia.admin` | Remove slib.malpedia's tags under old prefixes (the recorded ones, or those given) from the nodes it modeled in the current view. A dry run unless `--apply` is used, safe to run again. |
 | `slib.malpedia.admin.reset --yes` | `slib.malpedia.admin` | Forget what the view synced, so the next sync models everything (it still tags what Malpedia removed meanwhile). |
 
 Syncing edits nodes as root (so users don't need permissions on every form, tag, and edge involved), but only for users that can add `media:news`, `risk:threat`, `risk:tool:software`, and `it:app:yara:rule` nodes to the view's layer.

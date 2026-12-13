@@ -149,10 +149,17 @@ so `data` has the Triage API's own field names.
 | `magicLink(sample, apikey=None)` | str | `GET /v0/samples/{id}/magic`, returned as `<hatching:url>/<id>/magic/<token>`. |
 | `submitUrl(url, fetch=False, interactive=False, profiles=None, tags=None, timeout=None, network=None, geolocation=None, apikey=None)` | sample dict | `POST /v0/samples`, kind `url` (or `fetch`). |
 | `importSample(sample, apikey=None)` | sample dict | `POST /v0/samples`, kind `import`, with `url` set to the public sample's ID or URL. |
-| `submitFileInit()` | str (upload ID) | Start a file upload. |
-| `submitFileChunk(upload, byts)` | int (bytes so far) | Append a chunk to an upload. |
-| `submitFile(upload, name, interactive=False, password=None, profiles=None, tags=None, timeout=None, network=None, geolocation=None, apikey=None)` | sample dict | `POST /v0/samples`, kind `file` (multipart), from the upload. The upload is deleted either way. |
+| `downloadSample(sample, apikey=None)` | `{sha256, size}` | `GET /v0/samples/{id}/sample`, saved to the Axon by the service. |
+| `downloadTaskFile(sample, task, name, apikey=None)` | `{sha256, size}` | `GET /v0/samples/{id}/{task}/{name}`, ex. `dump.pcap`, `dump.pcapng`, `screenshot.png`, or a dumped file's name, saved to the Axon. |
+| `downloadArchive(sample, fmt="tar", apikey=None)` | `{sha256, size}` | `GET /v0/samples/{id}/archive` (`tar`) or `/archive.zip` (`zip`), saved to the Axon. |
+| `submitFile(sha256, name, interactive=False, password=None, profiles=None, tags=None, timeout=None, network=None, geolocation=None, apikey=None)` | sample dict | `POST /v0/samples`, kind `file` (multipart). The service reads the file from the Axon (`axon:url`) by its SHA256. |
 | `wait(sample, timeout=600, apikey=None)` | sample dict | Wait up to `timeout` seconds for the status `reported` or `failed`, then return the sample. Check its `status`. |
+
+The downloads need `axon:url` too (the same `no axon:url configured` error without it). The
+service streams the file from Triage into the Axon; one that passes `hatching:maxsize` fails with
+`The download is larger than the max of <n> bytes.` and isn't saved, and one that takes longer
+than `hatching:axon:timeout` fails with `Saving <what> to the Axon took longer than <n> seconds
+(hatching:axon:timeout).`
 
 A sample dict is Triage's sample object, ex.:
 
@@ -177,9 +184,17 @@ Submission validation (raised as `HatchingApiError` before any request):
 - `timeout` must be between 1 and 3600: `The timeout must be between 1 and 3600 seconds.`
 - `geolocation` requires `network="vpn"`: `A geolocation requires the vpn network.`
 - `profiles` with `interactive`: `Profiles can't be picked for an interactive submission, ...`
-- An empty upload: `The file is empty.` An upload that would pass `hatching:maxsize`:
-  `The file is larger than the max of <n> bytes.` (the upload is dropped). An unknown or expired
-  upload ID: `The file upload doesn't exist, it may have expired.`
+- A `sha256` that isn't 64 hex characters: `Invalid SHA256: <sha256>`.
+
+Then, before the file is sent:
+
+- No `axon:url`: `The slib.hatching service has no axon:url configured, ...`. No connection
+  within 30 seconds: `Unable to connect to the Axon within 30 seconds.`
+- A file the Axon doesn't have: `The Axon doesn't have <sha256>.` One over `hatching:maxsize`
+  (checked with the Axon's size, before reading it): `The file <sha256> is <size> bytes, more
+  than the max of <n> bytes (hatching:maxsize).` An empty file: `The file is empty.`
+- A read that takes longer than `hatching:axon:timeout`: `Reading <sha256> from the Axon took
+  longer than <n> seconds (hatching:axon:timeout).`
 - pyhatching's own `SubmissionRequest` validation: `Invalid submission: <error>`.
 
 `timeout`, `network`, and `geolocation` are sent as the request's `defaults` (used when the
@@ -268,14 +283,6 @@ See [Model](model.md) for how each field is normalized and modeled.
 | --- | --- | --- |
 | `sampleEvents(sample=None, limit=100, timeout=600, apikey=None)` | sample dicts | `GET /v0/samples/{id}/events`, or `GET /v0/samples/events` with no sample. Stops after `limit` events (`0` for no limit), `timeout` seconds, or when the stream ends. |
 | `kernelReport(sample, task, log=None, limit=1000, apikey=None)` | kernel monitor event dicts | `GET /v0/samples/{id}/{task}/logs/{log}.json`. `log` is picked from the task's platform when `None`. Stops after `limit` events (`0` for all). |
-| `downloadSample(sample, apikey=None)` | bytes chunks (1 MiB) | `GET /v0/samples/{id}/sample` |
-| `downloadTaskFile(sample, task, name, apikey=None)` | bytes chunks | `GET /v0/samples/{id}/{task}/{name}`, ex. `dump.pcap`, `dump.pcapng`, `screenshot.png`, or a dumped file's name. |
-| `downloadArchive(sample, fmt="tar", apikey=None)` | bytes chunks | `GET /v0/samples/{id}/archive` (`tar`) or `/archive.zip` (`zip`). |
-
-The download generators fail (one `status=False` item) once the total passes `hatching:maxsize`:
-`The download is larger than the max of <n> bytes.` The Storm package feeds them to
-`$lib.axon.upload()` and raises a `HatchingError` on the first failed item, which aborts the
-upload; the error is returned to the command as a `status=False` dict and no node is made.
 
 ### Profiles, Yara rules, users, and more
 
@@ -316,8 +323,8 @@ async with await s_telepath.openurl("tcp://root:secret@localhost:27492/*") as pr
         for sample in retn["data"]:
             print(sample["id"], sample["status"])
 
-    async for retn in prox.downloadSample("261031-a1b2c3d4e5"):
-        if not retn["status"]:
-            raise RuntimeError(retn["mesg"])
-        ...  # retn["data"] is a bytes chunk
+    # Saved to the service's Axon (axon:url), only the hash and size come back.
+    retn = await prox.downloadSample("261031-a1b2c3d4e5")
+    if retn["status"]:
+        print(retn["data"]["sha256"], retn["data"]["size"])
 ```

@@ -1,6 +1,6 @@
 # Commands
 
-The `slib.malpedia` package has seven commands:
+The `slib.malpedia` package has eight commands:
 
 | Command | Permission | Purpose |
 | --- | --- | --- |
@@ -10,6 +10,7 @@ The `slib.malpedia` package has seven commands:
 | [`slib.malpedia.status`](#slib-malpedia-status) | `slib.malpedia.user` | The snapshot's state and the current view's sync state. |
 | [`slib.malpedia.admin.schedule`](#slib-malpedia-admin-schedule) | `slib.malpedia.admin` | Show or change the sync cron job. |
 | [`slib.malpedia.admin.tags`](#slib-malpedia-admin-tags) | `slib.malpedia.admin` | Show or change the tag prefixes. |
+| [`slib.malpedia.admin.tags.cleanup`](#slib-malpedia-admin-tags-cleanup) | `slib.malpedia.admin` | Remove the tags added under old tag prefixes. |
 | [`slib.malpedia.admin.reset`](#slib-malpedia-admin-reset) | `slib.malpedia.admin` | Forget what the current view has synced. |
 
 Every command reports problems with `$lib.warn()` and doesn't raise. The exceptions are
@@ -62,8 +63,10 @@ articles can be `skipped`: their URL isn't a valid `inet:url`.
 
 If a tag prefix changed since the view's last sync (see
 [`slib.malpedia.admin.tags`](#slib-malpedia-admin-tags)), the sync prints
-`The tag prefixes changed since this view's last sync, modeling every record to replace the
-old tags.` It then behaves like `--full`, and removes the tags added under the old prefix.
+`The tag prefixes changed since this view's last sync, modeling every record to add the new
+tags. The old tags are kept, see slib.malpedia.admin.tags.cleanup.` It then behaves like
+`--full`, adding the tags under the new prefix. It doesn't remove the tags under the old
+prefix, see [`slib.malpedia.admin.tags.cleanup`](#slib-malpedia-admin-tags-cleanup).
 
 ```text
 // Sync Malpedia into the current view.
@@ -92,7 +95,7 @@ slib.malpedia.refresh [--actor <id>]... [--family <id>]... [--yield] [--no-limit
 | `--actor` | str, repeatable | `[]` | A Malpedia actor ID (for example `apt28`) to refresh. |
 | `--family` | str, repeatable | `[]` | A Malpedia family ID (for example `win.xagent`) to refresh. |
 | `--yield` | flag | `false` | Yield the refreshed `risk:threat` / `risk:tool:software` nodes instead of the inbound nodes. |
-| `--no-limit` | flag | `false` | Refresh more than 25 actors and families in one run. Needs `slib.malpedia.admin`. |
+| `--no-limit` | flag | `false` | Lift the 100 actors and families limit for this run. Needs `slib.malpedia.admin`. |
 
 **Permissions:** `slib.malpedia.sync`, plus the same `node.add.<form>` layer check as
 `slib.malpedia.sync`. `--no-limit` also needs `slib.malpedia.admin`.
@@ -125,13 +128,17 @@ sync, but the `drop` diff is always empty. A refresh **sets** Malpedia's current
 never undoes anything: tags and edges Malpedia dropped are removed by the next daily sync.
 Refreshing doesn't change the snapshot or the view's sync state.
 
-**Limits:** each ID is refreshed at most once per run. Without `--no-limit`, a run refreshes
-at most 25 IDs:
+**Limits:** one run of `slib.malpedia.refresh` gets **at most 100 actors and families in
+all** (each costs 2-3 requests to Malpedia, a free community resource), unless an admin uses
+`--no-limit`. Each ID is refreshed at most once per run. The limit is `$maxrefresh` in
+`slib.malpedia.priv.sync` (`refreshLimit()`). To get everything, use `slib.malpedia.sync`.
 
-- With `--actor`/`--family`, if more than 25 IDs are given, nothing is refreshed and the
-  command warns `Not refreshing <n> actors and families at once, the limit is 25.`
-- With inbound nodes, the first 25 distinct IDs are refreshed. After that the command warns
-  once, `Refreshed 25 actors and families, skipping the rest.`, and passes the rest through.
+- With `--actor`/`--family`, if more than 100 IDs are given, nothing is refreshed and the
+  command warns `Not refreshing <n> actors and families at once, the limit is 100.`
+- With inbound nodes, the first 100 distinct IDs are refreshed. After that the command warns
+  once, `Refreshed 100 actors and families, skipping the rest.`, and passes the rest through
+  untouched.
+- `--no-limit` lifts the limit, and needs `slib.malpedia.admin`.
 
 Output per refresh: `Modeled news=..., actor=..., family=..., yara=...`, then a warning for
 each error (`Unable to refresh <kind> <id>: <mesg>`) and each BibTeX parse warning. If there
@@ -285,10 +292,17 @@ It always prints the current `prefix=... tlp=...`.
 
 Changing a prefix doesn't retag anything right away. The next `slib.malpedia.sync` in each
 view sees that the prefixes differ from the ones that view last synced with. It then models
-every record again with the new tags, and removes the tags (and empty parent tags) it added
-under the old prefix. If any record fails during that sync, the new prefixes aren't recorded
-for the view, so the next sync does it again. Records Malpedia removed aren't modeled again,
-so they keep their old tags.
+every record again to add the new tags. If any record fails during that sync, the new
+prefixes aren't recorded for the view, so the next sync does it again. Records Malpedia
+removed aren't modeled again, so they don't get the new tags.
+
+A prefix change never removes tags: the nodes keep the tags they got under the old prefix.
+The replaced prefix is recorded (in the global `slib:malpedia:tag:old`), and removing the old
+tags is up to an admin, with
+[`slib.malpedia.admin.tags.cleanup`](#slib-malpedia-admin-tags-cleanup). When a prefix
+changes, the command prints `The next slib.malpedia.sync in each view models every record
+again to add the new tags. It doesn't remove the tags under the old prefixes, use
+slib.malpedia.admin.tags.cleanup for that.`
 
 The TLP prefix is its own setting. Changing `--prefix` doesn't move it, even though its
 default (`rep.malpedia.tlp`) lives under `rep.malpedia`: the add event always sets
@@ -299,6 +313,51 @@ apply. Use `--tlp-prefix` to move it too, for example `--prefix rep.mp --tlp-pre
 slib.malpedia.admin.tags
 slib.malpedia.admin.tags --prefix rep.mp --tlp-prefix tlp
 slib.malpedia.sync --no-pull
+slib.malpedia.admin.tags.cleanup
+slib.malpedia.admin.tags.cleanup --apply
+```
+
+### slib.malpedia.admin.tags.cleanup
+
+Remove the tags slib.malpedia added under old tag prefixes, in the current view.
+
+```text
+slib.malpedia.admin.tags.cleanup [--prefix <tag>]... [--tlp-prefix <tag>]... [--apply]
+```
+
+| Option | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `--prefix` | str, repeatable | `[]` | An old tag prefix to clean up. |
+| `--tlp-prefix` | str, repeatable | `[]` | An old YARA TLP prefix to clean up. |
+| `--apply` | flag | `false` | Remove the tags. Without it, the command is a dry run. |
+
+**Permissions:** `slib.malpedia.admin`. The edits run as root (`slib.malpedia.priv.admin`).
+
+Without `--prefix` or `--tlp-prefix`, it cleans up the old prefixes
+[`slib.malpedia.admin.tags`](#slib-malpedia-admin-tags) recorded when it replaced them
+(`slib:malpedia:tag:old`). With either option, it cleans up only the prefixes given.
+
+For an old prefix `<p>`, it removes `#<p>.threat`, `#<p>.mal` and `#<p>.removed` (and every
+tag under them). For an old TLP prefix `<t>`, it removes `#<t>` and the tags under it from
+`it:app:yara:rule` nodes. Only nodes slib.malpedia modeled (with a `-(seen)>` edge from the
+malpedia `meta:source`) are changed, and parent tags left with nothing under them are removed
+too (like the model's `delTag()`). A prefix that is the current `--prefix` or `--tlp-prefix`
+is never cleaned up, the command warns `Not cleaning up <p>, it's a prefix slib.malpedia uses
+now.`
+
+By default it's a dry run: it prints `Would remove #<tag> (and the tags under it) from <n>
+nodes.` for each tag, then `Dry run, nothing was changed. Use --apply to remove these tags.`
+With `--apply` it prints `Removed #<tag> (and the tags under it) from <n> nodes.`, and forgets
+the recorded old prefixes it cleaned up. When there is nothing to remove it prints `No tags to
+remove under the old prefixes.`, so running it again is safe.
+
+It only changes the current view. Because `--apply` forgets the recorded prefixes, clean up
+other views with `--prefix`/`--tlp-prefix`.
+
+```text
+slib.malpedia.admin.tags.cleanup
+slib.malpedia.admin.tags.cleanup --apply
+slib.malpedia.admin.tags.cleanup --prefix rep.mp --tlp-prefix tlp --apply
 ```
 
 ### slib.malpedia.admin.reset
@@ -320,5 +379,6 @@ This calls `resetView(<view>)`, which marks every record the view synced as unsy
 forgets the view's sync time and version (so `slib.malpedia.status` says the view hasn't been
 synced yet). The view's last synced version of each record is kept, as are the tag prefixes it
 last synced with. So the next sync still tags the records Malpedia removed in the meantime
-`removed`, counts the others as `updated`, undoes what they lost since, and removes the tags
-under a prefix that changed since.
+`removed`, counts the others as `updated`, and undoes what they lost since. It doesn't remove
+tags under an old prefix, see
+[`slib.malpedia.admin.tags.cleanup`](#slib-malpedia-admin-tags-cleanup).

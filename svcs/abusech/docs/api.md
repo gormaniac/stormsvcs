@@ -260,6 +260,12 @@ Extra keys by source: `seen` and `last` (a payload on a URL, or a ThreatFox samp
 `urls` (URLhaus payload lookups), `unpacked` (`[{"sha256", "md5", "name", "rules"}]`) and
 `tasks` (task IDs) for YARAify files.
 
+Every sample, rule, cert, scan, URL, host and IOC also has a `data` dict: the fields Synapse has
+no prop for, saved as node data (ex. a sample's `{"downloads": 42, "uploads": 1, "mail":
+{"Generic": 12}}`, an IOC's `{"ioc_type_desc", "sightings", "credits"}`, a URL's `{"id",
+"takedown"}`), see [Node data](model.md#node-data-and-other-fields). Unset values are left out.
+A cert also has `algo_oid`, the OID of its `algo` (or null).
+
 ### Rule, cert and scan
 
 ```json

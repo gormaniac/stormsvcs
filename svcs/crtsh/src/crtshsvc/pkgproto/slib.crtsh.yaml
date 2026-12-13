@@ -1,5 +1,5 @@
 name: slib.crtsh
-version: 0.7.0
+version: 0.8.0
 guid: 5dd9492c3e05485eb09964fa9508b23f
 
 synapse_version: ">=2.145.0,<3.0.0"
@@ -74,7 +74,7 @@ commands:
       - - --limit
         - type: int
           default: 100
-          help: The max number of certificates per lookup.
+          help: The max number of certificates per lookup, 0 (or less) for the max (crtsh:limit).
       - - --chain
         - default: false
           action: store_true
@@ -83,6 +83,13 @@ commands:
         - default: false
           action: store_true
           help: Yield the crypto:x509:cert nodes instead of the inbound nodes.
+      - - --no-timeout
+        - default: false
+          action: store_true
+          help: >-
+            Run the crt.sh queries with no timeout (no crtsh:statement:timeout or crtsh:timeout),
+            for queries too heavy to finish in time. Queries run one at a time, so this holds up
+            every other slib.crtsh call until it finishes.
     cmdinputs:
       - form: crypto:x509:cert
         help: Certificates to look up in crt.sh, by :sha256 (or :sha1).
@@ -112,6 +119,8 @@ commands:
       of common words are much heavier than exact words and may time out on recent
       certificates (--valid, --since); a search crt.sh cancels for its statement timeout is
       retried once (crtsh:timeout:retries), since it often finishes on crt.sh's warm cache.
+      --no-timeout runs it with no timeout at all, but crt.sh queries run one at a time, so
+      it holds up every other slib.crtsh call until it finishes.
 
       --expires-after and --expires-before bound notAfter, which is what crt.sh partitions
       certificates on (recent partitions are quarterly, ex. c2027q1 holds notAfter in 2027 Q1),
@@ -213,11 +222,18 @@ commands:
       - - --limit
         - type: int
           default: 100
-          help: The max number of certificates to model.
+          help: The max number of certificates to model, 0 (or less) for the max (crtsh:limit).
       - - --chain
         - default: false
           action: store_true
           help: Also model each certificate's chain up to its root(s).
+      - - --no-timeout
+        - default: false
+          action: store_true
+          help: >-
+            Run the crt.sh queries with no timeout (no crtsh:statement:timeout or crtsh:timeout),
+            for queries too heavy to finish in time. Queries run one at a time, so this holds up
+            every other slib.crtsh call until it finishes.
     cmdinputs:
       - form: inet:fqdn
         help: Searched for as a DNS name (--dns), including subdomains.
@@ -274,11 +290,18 @@ commands:
       - - --limit
         - type: int
           default: 100
-          help: The max number of certificates to model per inbound certificate.
+          help: The max number of certificates to model per inbound certificate, 0 (or less) for the max (crtsh:limit).
       - - --chain
         - default: false
           action: store_true
           help: Also model each certificate's chain up to its root(s).
+      - - --no-timeout
+        - default: false
+          action: store_true
+          help: >-
+            Run the crt.sh queries with no timeout (no crtsh:statement:timeout or crtsh:timeout),
+            for queries too heavy to finish in time. Queries run one at a time, so this holds up
+            every other slib.crtsh call until it finishes.
     cmdinputs:
       - form: crypto:x509:cert
         help: Certificates to pivot from, by :sha256 (or :sha1).
@@ -307,6 +330,13 @@ commands:
         - default: false
           action: store_true
           help: Print each chain.
+      - - --no-timeout
+        - default: false
+          action: store_true
+          help: >-
+            Run the crt.sh queries with no timeout (no crtsh:statement:timeout or crtsh:timeout),
+            for queries too heavy to finish in time. Queries run one at a time, so this holds up
+            every other slib.crtsh call until it finishes.
     cmdinputs:
       - form: crypto:x509:cert
         help: Certificates to build the chains of, by :sha256 (or :sha1).
@@ -369,11 +399,18 @@ commands:
       - - --limit
         - type: int
           default: 100
-          help: The max number of CAs, and of issued certificates.
+          help: The max number of CAs, and of issued certificates, 0 (or less) for the max (crtsh:limit).
       - - --chain
         - default: false
           action: store_true
           help: With --issued, also model each certificate's chain.
+      - - --no-timeout
+        - default: false
+          action: store_true
+          help: >-
+            Run the crt.sh queries with no timeout (no crtsh:statement:timeout or crtsh:timeout),
+            for queries too heavy to finish in time. Queries run one at a time, so this holds up
+            every other slib.crtsh call until it finishes.
 
   - name: slib.crtsh.admin.tags
     perms:
@@ -422,4 +459,4 @@ commands:
       - - --limit
         - type: int
           default: 100
-          help: The max number of rows to return.
+          help: The max number of rows to return, 0 (or less) for the max (crtsh:sql:limit).

@@ -22,13 +22,17 @@ a service error. Times are epoch milliseconds (use `$lib.cast(time, ...)` to con
 
 | Function | Emits / returns |
 | --- | --- |
-| `lookup(valus, kind=(null), limit=(100), chain=(false))` | Emits the certificates matching `valus` (a value or a list). `kind` is a lookup type (see [slib.crtsh.cert](commands.md#slibcrtshcert)), guessed when null. Warns when nothing matches. |
-| `search(opts, chain=(false))` | Emits search results. `opts` is a dict with the keys `dns`, `cn`, `org`, `ou`, `email`, `ip`, `uri`, `subject`, `identity`, `issuer`, `caids`, `exact`, `valid`, `since`, `until`, `expires_after`, `expires_before`, `precerts`, and `limit`. A missing key reads as null, and a null `precerts` excludes precertificates while a null `limit` means `crtsh:limit`, so pass every key, as `slib.crtsh.search` does. |
-| `pivot(valu, by, kind=(null), valid=(false), precerts=(true), limit=(100), chain=(false))` | Emits the certificates related to `valu` (see [slib.crtsh.pivot](commands.md#slibcrtshpivot)). |
-| `issued(caids=(null), valu=(null), kind=(null), valid=(false), since=(null), until=(null), precerts=(true), limit=(100), chain=(false), expires_after=(null), expires_before=(null))` | Emits the certificates issued by the crt.sh CAs `caids`, or by the CA that certificate `valu` belongs to. |
-| `chain(valu, kind=(null))` | Emits every certificate in `valu`'s chains, the leaf first. |
-| `chainOf(valu, kind=(null), tagPrefix=(null))` | Returns `{"data": <chain>, "nodes": {<sha256>: <node>}}` (see [`chain`](#chain)), or null on failure. |
-| `ingest(c, chain=(false), tagPrefix=(null))` | Models one certificate details dict (and its chain), returns the node. |
+| `lookup(valus, kind=(null), limit=(100), chain=(false), notimeout=(false))` | Emits the certificates matching `valus` (a value or a list). `kind` is a lookup type (see [slib.crtsh.cert](commands.md#slibcrtshcert)), guessed when null. Warns when nothing matches. |
+| `search(opts, chain=(false))` | Emits search results. `opts` is a dict with the keys `dns`, `cn`, `org`, `ou`, `email`, `ip`, `uri`, `subject`, `identity`, `issuer`, `caids`, `exact`, `valid`, `since`, `until`, `expires_after`, `expires_before`, `precerts`, `limit`, and `notimeout`. A missing key reads as null, and a null `precerts` excludes precertificates while a null `limit` means `crtsh:limit` (and a null `notimeout` keeps the timeouts), so pass every key, as `slib.crtsh.search` does. |
+| `pivot(valu, by, kind=(null), valid=(false), precerts=(true), limit=(100), chain=(false), notimeout=(false))` | Emits the certificates related to `valu` (see [slib.crtsh.pivot](commands.md#slibcrtshpivot)). |
+| `issued(caids=(null), valu=(null), kind=(null), valid=(false), since=(null), until=(null), precerts=(true), limit=(100), chain=(false), expires_after=(null), expires_before=(null), notimeout=(false))` | Emits the certificates issued by the crt.sh CAs `caids`, or by the CA that certificate `valu` belongs to. |
+| `chain(valu, kind=(null), notimeout=(false))` | Emits every certificate in `valu`'s chains, the leaf first. |
+| `chainOf(valu, kind=(null), tagPrefix=(null), notimeout=(false))` | Returns `{"data": <chain>, "nodes": {<sha256>: <node>}}` (see [`chain`](#chain)), or null on failure. |
+| `ingest(c, chain=(false), tagPrefix=(null), notimeout=(false))` | Models one certificate details dict (and its chain), returns the node. |
+
+`notimeout=(true)` runs the function's crt.sh queries, its chain queries included, with no
+timeout, like the commands' [`--no-timeout`](commands.md#common-behaviour), which holds up every
+other slib.crtsh call until they finish.
 
 ```text
 $crtsh = $lib.import(slib.crtsh.lib)
@@ -53,9 +57,10 @@ preferred parent as `:issuer:cert`. The lower level functions (`certNode`, `keyN
 
 `$lib.service.get("slib.crtsh")` wrapped `asroot`. Every function returns the service's
 `TelepathRetn`, or emits them for the generators: `tagPrefix()`, `lookup(kind, valus,
-limit=(100))`, `chain(valu, kind=(null))`, `cas(name=(null), caids=(null), certs=(false),
-limit=(100))`, `search(opts)`, `issued(...)`, and `pivot(valu, by, kind=(null), valid=(false),
-precerts=(true), limit=(100))`. `tagPrefix()` returns the prefix to tag with, or null when
+limit=(100), notimeout=(false))`, `chain(valu, kind=(null), notimeout=(false))`,
+`cas(name=(null), caids=(null), certs=(false), limit=(100), notimeout=(false))`, `search(opts)`
+(`opts.notimeout`), `issued(..., notimeout=(false))`, and `pivot(valu, by, kind=(null),
+valid=(false), precerts=(true), limit=(100), notimeout=(false))`. `tagPrefix()` returns the prefix to tag with, or null when
 tagging is off or the stored prefix is invalid.
 
 ### slib.crtsh.priv.admin
@@ -94,7 +99,7 @@ to Storm. How `mesg` is built (`stormlibpp.svc.errRetn`):
 
 | Error | `mesg` |
 | --- | --- |
-| `CrtshDbError` (`RETN_ERRORS`), or a Synapse `AuthDeny` | The error's own message, ex. `Invalid limit 0, it must be at least 1.` |
+| `CrtshDbError` (`RETN_ERRORS`), or a Synapse `AuthDeny` | The error's own message, ex. `crt.sh has no certificate with id 1` |
 | `ValueError`, `TypeError`, `BadArg` | `Invalid input: <error>` |
 | Anything else | `Unexpected error: <type>: <error>`, and the traceback is logged on the service |
 
@@ -106,14 +111,27 @@ or pivots, missing required arguments) and every database failure. The database 
 | Message | Cause |
 | --- | --- |
 | `Unable to connect to the crt.sh database: <error>` | Connecting failed with a non-transient error, or kept failing for `crtsh:connect:timeout`. |
-| `crt.sh canceled the query (statement timeout) after <n>s, try a narrower search: <error>` | The server canceled the query for its statement timeout (SQLSTATE 57014, "statement timeout" in the message) and the retries ran out. |
+| `crt.sh canceled the query (statement timeout) after <n>s, try a narrower search or --no-timeout: <error>` | The server canceled the query for its statement timeout (SQLSTATE 57014, "statement timeout" in the message) and the retries ran out. |
 | `crt.sh canceled the query after <n>s: <error>` | The server canceled the query for another reason (SQLSTATE 57014, ex. "canceling statement due to user request"). It isn't retried. |
-| `crt.sh query timed out after <crtsh:timeout>s.` | The client-side `crtsh:timeout` expired. |
+| `crt.sh query timed out after <crtsh:timeout>s, try a narrower search or --no-timeout.` | The client-side `crtsh:timeout` expired. |
 | `crt.sh query failed: <error>` | Any other PostgreSQL error, or connection errors after `crtsh:retries` retries. |
+
+### Limits and timeouts
+
+Every method's `limit` is capped at `crtsh:limit` (`rawQuery`'s at `crtsh:sql:limit`). A
+`limit` of `0`, a negative `limit`, or None means that max.
+
+Every method that queries crt.sh, except `rawQuery`, takes `notimeout` (default False). True
+runs that call's queries with no timeout: `SET statement_timeout = 0` (no limit in PostgreSQL)
+instead of `crtsh:statement:timeout`, then the usual `RESET`, and no client-side
+`crtsh:timeout`. The service runs its queries one at a time, so such a call holds up every other
+call to the service until it finishes. If the server refused the `SET`s (see
+[Database access](database.md)), only the client-side timeout is dropped and the server's own
+timeout still applies.
 
 ### lookup
 
-`lookup(kind, valus, limit=100) -> list[dict]`
+`lookup(kind, valus, limit=100, notimeout=False) -> list[dict]`
 
 Certificates matching a unique identifier, newest first. `kind` is `id`, `sha256`, `sha1`,
 `serial`, `ski`, `spki`, `spkisha1`, `subjectsha1`, or null to guess each value (`id`,
@@ -122,7 +140,7 @@ a list of [certificate details](#certificate-details).
 
 ### get
 
-`get(valu, kind=None) -> dict | None`
+`get(valu, kind=None, notimeout=False) -> dict | None`
 
 The newest certificate matching one identifier, or null when crt.sh doesn't have it. It asks
 crt.sh for one row for `id` and `sha256`, and up to 100 otherwise. It's not used by the Storm
@@ -130,7 +148,7 @@ package.
 
 ### chain
 
-`chain(valu, kind=None, maxdepth=10, maxcerts=100) -> dict`
+`chain(valu, kind=None, maxdepth=10, maxcerts=100, notimeout=False) -> dict`
 
 Every chain from a certificate up to its root(s), in one recursive query:
 
@@ -155,7 +173,7 @@ Every chain from a certificate up to its root(s), in one recursive query:
 
 ### cas
 
-`cas(name=None, caids=None, certs=False, limit=100) -> list[dict]`
+`cas(name=None, caids=None, certs=False, limit=100, notimeout=False) -> list[dict]`
 
 crt.sh CAs whose name contains `name` (case-insensitively) or whose ID is in `caids` (an int or
 a list of ints). At most `limit` CAs, ordered by ID:
@@ -186,7 +204,7 @@ or null is kept, and anything else is passed through `str()`.
 
 `searchGenr(dns=None, cn=None, org=None, ou=None, email=None, ip=None, uri=None, subject=None,
 identity=None, issuer=None, caids=None, exact=False, valid=False, since=None, until=None,
-precerts=True, limit=100, expires_after=None, expires_before=None)`
+precerts=True, limit=100, expires_after=None, expires_before=None, notimeout=False)`
 
 Yields [certificate details](#certificate-details), newest first. The fields and options work as
 described for [slib.crtsh.search](commands.md#slibcrtshsearch). `since`, `until`,
@@ -201,7 +219,7 @@ generator streams the items to Storm, not the query.
 ### issuedGenr
 
 `issuedGenr(caids=None, kind=None, valu=None, valid=False, since=None, until=None,
-precerts=True, limit=100, expires_after=None, expires_before=None)`
+precerts=True, limit=100, expires_after=None, expires_before=None, notimeout=False)`
 
 Yields the newest certificates issued by the crt.sh CAs `caids`, and/or by the CA that the
 certificate `kind`/`valu` belongs to. Every certificate of a CA shares its name and key, so
@@ -211,7 +229,7 @@ certificate.`.
 
 ### pivotGenr
 
-`pivotGenr(valu, by, kind=None, valid=False, precerts=True, limit=100)`
+`pivotGenr(valu, by, kind=None, valid=False, precerts=True, limit=100, notimeout=False)`
 
 Yields the certificates related to `valu`, excluding itself. `by` is `issued`, `siblings`, `key`,
 `subject`, `serial`, or `ski` (see [slib.crtsh.pivot](commands.md#slibcrtshpivot)). `issued`

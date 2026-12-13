@@ -300,14 +300,15 @@ class CrtshSvc(s_cell.Cell):
         self.onfini(self.db.close)
 
     def _limit(self, limit: int | None, conf: str = "crtsh:limit") -> int:
-        """A call's limit, capped at the configured max (the max when it's None)."""
+        """A call's limit, capped at the configured max (the max when it's None, 0, or negative)."""
 
         maxlimit = self.conf.get(conf)
         if limit is None:
             return maxlimit
         limit = toInt("limit", limit)
         if limit < 1:
-            raise CrtshDbError(f"Invalid limit {limit}, it must be at least 1.")
+            # 0 (or a negative limit) means the max, like the other services' --limit 0.
+            return maxlimit
         return min(limit, maxlimit)
 
     # ---- Building certificate details ----
@@ -341,17 +342,19 @@ class CrtshSvc(s_cell.Cell):
             lookups.setdefault(vkind, []).extend(lookupValu(vkind, valu))
         return lookups
 
-    async def _one(self, kind: str | None, valu) -> dict:
+    async def _one(self, kind: str | None, valu, notimeout: bool = False) -> dict:
         """The row of a single certificate, or raise if crt.sh doesn't have it."""
 
-        rows = await self.db.certs(self._lookups(kind, valu), limit=1)
+        rows = await self.db.certs(self._lookups(kind, valu), limit=1, notimeout=notimeout)
         if not rows:
             raise CrtshDbError(f"crt.sh has no certificate with {kind or guessKind(valu)} {valu}")
         return rows[0]
 
     # ---- Lookups ----
 
-    async def lookup(self, kind: str | None, valus, limit: int = 100) -> list[dict]:
+    async def lookup(
+        self, kind: str | None, valus, limit: int = 100, notimeout: bool = False
+    ) -> list[dict]:
         """Find certificates by a unique identifier and return their complete details, newest first.
 
         ``kind`` is one of ``id``, ``sha256``, ``sha1``, ``serial``, ``ski`` (subject key
@@ -359,20 +362,26 @@ class CrtshSvc(s_cell.Cell):
         name hash). When it's None, each value's kind is guessed (a crt.sh ID, SHA-256, or
         SHA-1). ``valus`` is a value or list of values. Serials, SKIs, keys, and
         subjects can match many certificates, up to ``limit`` are returned.
+
+        Every method that queries crt.sh takes ``notimeout``: run the query with no
+        statement timeout (``crtsh:statement:timeout``) and no client side timeout
+        (``crtsh:timeout``). Queries run one at a time, so it holds up every other query.
         """
 
         limit = self._limit(limit)
-        rows = await self.db.certs(self._lookups(kind, valus), limit=limit)
+        rows = await self.db.certs(self._lookups(kind, valus), limit=limit, notimeout=notimeout)
         return [details for _, details in self._sort(self._parse(rows))[:limit]]
 
-    async def get(self, valu, kind: str | None = None) -> dict | None:
+    async def get(self, valu, kind: str | None = None, notimeout: bool = False) -> dict | None:
         """Get a single certificate by crt.sh ID, SHA-256, or SHA-1 (or any ``kind``).
 
         Returns the newest match, or None when crt.sh doesn't have it.
         """
 
         kind = kind or guessKind(valu)
-        certs = await self.lookup(kind, valu, limit=1 if kind in ("id", "sha256") else 100)
+        certs = await self.lookup(
+            kind, valu, limit=1 if kind in ("id", "sha256") else 100, notimeout=notimeout
+        )
         return certs[0] if certs else None
 
     # ---- Search ----
@@ -398,6 +407,7 @@ class CrtshSvc(s_cell.Cell):
         limit: int = 100,
         expires_after: int | None = None,
         expires_before: int | None = None,
+        notimeout: bool = False,
     ) -> AsyncIterator[dict]:
         """Search certificates by their properties, yielding the complete details of each, newest first.
 
@@ -463,6 +473,7 @@ class CrtshSvc(s_cell.Cell):
                 since=since,
                 until=until,
                 limit=candidates,
+                notimeout=notimeout,
                 **expires,
             )
         else:
@@ -473,6 +484,7 @@ class CrtshSvc(s_cell.Cell):
                 since=since,
                 until=until,
                 limit=limit if precerts else limit * 2,
+                notimeout=notimeout,
                 **expires,
             )
 
@@ -511,6 +523,7 @@ class CrtshSvc(s_cell.Cell):
         limit: int = 100,
         expires_after: int | None = None,
         expires_before: int | None = None,
+        notimeout: bool = False,
     ) -> AsyncIterator[dict]:
         """Yield the certificates issued by a CA, newest first.
 
@@ -535,9 +548,15 @@ class CrtshSvc(s_cell.Cell):
             since=since,
             until=until,
             limit=limit if precerts else limit * 2,
+            notimeout=notimeout,
             **expires,
         )
-        if not rows and cert and not caids and not (await self._one(kind, valu))["caids"]:
+        if (
+            not rows
+            and cert
+            and not caids
+            and not (await self._one(kind, valu, notimeout=notimeout))["caids"]
+        ):
             # Explain why: there's no such certificate, or it isn't a CA certificate.
             raise CrtshDbError(
                 f"crt.sh doesn't know of a CA for certificate {valu}, "
@@ -556,6 +575,7 @@ class CrtshSvc(s_cell.Cell):
         valid: bool = False,
         precerts: bool = True,
         limit: int = 100,
+        notimeout: bool = False,
     ) -> AsyncIterator[dict]:
         """Yield the certificates related to a certificate, excluding the certificate itself.
 
@@ -575,18 +595,27 @@ class CrtshSvc(s_cell.Cell):
 
         if by == "issued":
             async for details in self.issuedGenr(
-                kind=kind, valu=valu, valid=valid, precerts=precerts, limit=limit
+                kind=kind,
+                valu=valu,
+                valid=valid,
+                precerts=precerts,
+                limit=limit,
+                notimeout=notimeout,
             ):
                 yield details
             return
 
         limit = self._limit(limit)
         rows = await self.db.related(
-            by, self._lookups(kind, valu), valid=valid, limit=limit if precerts else limit * 2
+            by,
+            self._lookups(kind, valu),
+            valid=valid,
+            limit=limit if precerts else limit * 2,
+            notimeout=notimeout,
         )
         if not rows:
             # Explain why: there's no such certificate, or nothing to pivot on.
-            source = norm.certDetails(await self._one(kind, valu))
+            source = norm.certDetails(await self._one(kind, valu, notimeout=notimeout))
             if by != "siblings":
                 if source.get("error"):
                     raise CrtshDbError(f"Unable to pivot by {by}: {source['error']}")
@@ -603,7 +632,12 @@ class CrtshSvc(s_cell.Cell):
             yield details
 
     async def chain(
-        self, valu, kind: str | None = None, maxdepth: int = 10, maxcerts: int = 100
+        self,
+        valu,
+        kind: str | None = None,
+        maxdepth: int = 10,
+        maxcerts: int = 100,
+        notimeout: bool = False,
     ) -> dict:
         """Build every certificate chain from a certificate up to its root(s), in one query.
 
@@ -624,7 +658,9 @@ class CrtshSvc(s_cell.Cell):
         """
 
         maxdepth, maxcerts = toInt("maxdepth", maxdepth), toInt("maxcerts", maxcerts)
-        rows = await self.db.chain(self._lookups(kind, valu), maxdepth=maxdepth)
+        rows = await self.db.chain(
+            self._lookups(kind, valu), maxdepth=maxdepth, notimeout=notimeout
+        )
         if not rows:
             raise CrtshDbError(f"crt.sh has no certificate with {kind or guessKind(valu)} {valu}")
 
@@ -665,7 +701,12 @@ class CrtshSvc(s_cell.Cell):
     # ---- CAs ----
 
     async def cas(
-        self, name: str | None = None, caids=None, certs: bool = False, limit: int = 100
+        self,
+        name: str | None = None,
+        caids=None,
+        certs: bool = False,
+        limit: int = 100,
+        notimeout: bool = False,
     ) -> list[dict]:
         """Find crt.sh CAs by name (a substring of the CA's DN) or ID.
 
@@ -682,6 +723,7 @@ class CrtshSvc(s_cell.Cell):
             name=name or None,
             certs=certs,
             limit=self._limit(limit),
+            notimeout=notimeout,
         )
         rows.sort(key=lambda row: (row["ca_id"], row["id"] or 0))
         cas: dict[int, dict] = {}

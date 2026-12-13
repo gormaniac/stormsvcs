@@ -344,12 +344,25 @@ class TestNorm(s_tests.SynTest):
         assert norm.tcpPorts(None) == []
         assert norm.normInternetDb({"ip": "1.1.1.1", "ports": [53, 80]})["tcp_ports"] == [80]
 
+    def test_udp_ports(self):
+        # SHODAN-04: the standard UDP ports are guessed to be UDP.
+        assert norm.udpPorts([22, 53, "123", 161, 443, 5353, None, "x", 70000, 53]) == [
+            53,
+            123,
+            161,
+            5353,
+        ]
+        assert norm.udpPorts(None) == []
+        idb = norm.normInternetDb({"ip": "1.1.1.1", "ports": [53, 80]})
+        assert idb["udp_ports"] == [53]
+
     def test_norm_host(self):
         host = norm.normHost(HOST_8888)
         assert host["ip"] == "8.8.8.8"
         assert host["ports"] == [53, 443]
         # SHODAN-04: bare ports have no transport, so ports Shodan crawls over UDP aren't TCP.
         assert host["tcp_ports"] == [443]
+        assert host["udp_ports"] == [53]
         assert host["location"]["country_code"] == "us"
         assert host["location"]["latlong"] == (37.4056, -122.0775)
         # The banner's detailed vuln replaces the host's bare CVE ID.

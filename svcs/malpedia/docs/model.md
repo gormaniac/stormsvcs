@@ -48,7 +48,8 @@ limit.
 
 Every modeled actor, family, rule and article gets `meta:source=15b7f8ff... -(seen)> <node>`.
 Modeling a record also removes `#rep.malpedia.removed` from it, because the record is back in
-Malpedia. After a prefix change, it removes `#<old prefix>.removed` too.
+Malpedia. Tags under an old prefix are never removed by modeling, see
+[`slib.malpedia.admin.tags.cleanup`](commands.md#slib-malpedia-admin-tags-cleanup).
 
 ## media:news (library articles)
 

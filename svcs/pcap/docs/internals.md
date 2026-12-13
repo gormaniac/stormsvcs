@@ -69,7 +69,8 @@ The capture goes to `<run>/capture`, moved from its upload (`_takeUpload`, which
 upload's SHA-256 matches) or downloaded from the Axon (`axon.size` checked against
 `pcap:maxsize` first, then `axon.get`). Key logs (uploads first, then Axon ones) are appended
 into one `<run>/keylog`, each followed by a newline, with their total capped at
-`tshark:keylog:maxsize`.
+`tshark:keylog:maxsize`. The whole fetch is bounded by `pcap:axon:timeout` (`asyncio.wait_for`),
+so a hung Axon fails the run instead of holding a worker.
 
 ### 3. Decompress
 

@@ -254,13 +254,13 @@ updated from abuse.ch's timestamps. Supporting nodes (`meta:note`, `ps:contact`,
 | False positive list | The entry's node tagged `#rep.abusech.hunting.fp` and `.fp.<platform>`, with the removal notes as a `meta:note`. A sample's per-hash rows are merged into one `file:bytes` |
 | SHA3-384-only files (ThreatFox IOCs, the false positive list) | `file:bytes` keyed by `:_sha3_384` |
 
-Not modeled: popularity counters (MalwareBazaar download/upload/mail counts, ThreatFox credits
-and sightings, YARAify sightings, MalwareBazaar YARA rule sample counts, URLhaus payload counts),
-URLhaus URL IDs and takedown durations, ThreatFox IOC type descriptions (the type is a tag), a
-sample's other file names (only the first is `:name`, Synapse has one), YARAify scan task lists,
-links to abuse.ch's own download endpoints, and certificate signature algorithms (Synapse wants
-an OID). They don't describe the indicators themselves, and are still available from the
-service's `norm*` methods and `slib.abusech.admin.request`.
+Fields with no Synapse prop are saved as node data, in an `abusech:<platform>` dict on the node
+they describe: popularity counters (MalwareBazaar download/upload/mail counts, ThreatFox
+credits, YARAify sightings, YARA rule sample counts, URLhaus URL counts), URLhaus URL IDs and
+takedown durations, ThreatFox IOC type descriptions, YARAify task IDs, vendor scan scores,
+URLhaus download links and MalwareBazaar comment IDs. A sample's file names are `file:filepath`
+nodes and a certificate's signature algorithm is `crypto:x509:cert:algo`. See the data model
+docs for the table.
 
 `:soft:name` is abuse.ch's name for a family (ex. `Loki Password Stealer (PWS)`, lower cased by
 Synapse), while its tag is normalized into a tag segment (`loki_password_stealer_pws`), so the

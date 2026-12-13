@@ -48,8 +48,8 @@ restart the service after you change one.
 | `crtsh:keepalive` | number (more than 0) | `10` | Seconds between keepalive checks of an open connection. A check pings it between queries (never during one), until `crtsh:idle` closes it. |
 | `crtsh:idle` | number (more than 0) | `300` | Seconds without a query before the connection is closed. |
 | `crtsh:connect:timeout` | number (min 0) | `300` | Seconds to keep retrying, with backoff, while crt.sh refuses a connection. |
-| `crtsh:limit` | integer (min 1) | `10000` | The most certificates any one call may return. A call's `limit` is capped at this, and a `limit` below 1 is an error. |
-| `crtsh:sql:limit` | integer (min 1) | `1000` | The most rows `slib.crtsh.admin.sql` (`rawQuery`) may return. |
+| `crtsh:limit` | integer (min 1) | `10000` | The most certificates any one call may return. A call's `limit` is capped at this, and a `limit` of `0` or less means this max. |
+| `crtsh:sql:limit` | integer (min 1) | `1000` | The most rows `slib.crtsh.admin.sql` (`rawQuery`) may return. Its `--limit 0` (or less) means this max. |
 | `crtsh:candidates` | integer (min 1) | `10000` | The most full text search candidates a search filters (crt.sh's own search uses 10000). |
 
 The cell refuses to start with an option below its minimum.
@@ -60,6 +60,8 @@ idle close interact.
 :::{warning}
 Queries run one at a time on a single connection. If you set both `crtsh:timeout` and
 `crtsh:statement:timeout` to `0`, one slow query can block every other call to the service.
+Users can do the same for one call with `--no-timeout` (see [Commands](commands.md)), which
+some heavy crt.sh queries need; such a call holds up every other call until it finishes.
 :::
 
 The usual Synapse cell options also apply (`auth:passwd`, `dmon:listen`, `https:port`, `aha:*`,

@@ -397,8 +397,13 @@ class TestNorm(s_tests.SynTest):
                 "license": None,
                 "family": None,
                 "text": None,
+                "data": {},
             }
         ]
+        # Fields with no prop, saved as node data (ABUSE-ST-02).
+        assert s["data"] == {"downloads": 42, "uploads": 1, "mail": {"Generic": 12}}
+        assert s["certs"][0]["algo_oid"] == "1.2.840.113549.1.1.11"
+        assert s["certs"][0]["data"] == {}
 
         cert = s["certs"][0]
         assert cert["sha256"] == "b" * 64 and cert["serial"] == "00c8f5d1e1a2b3c4d5"
@@ -662,6 +667,7 @@ class TestNorm(s_tests.SynTest):
             "license": None,
             "family": None,
             "text": None,
+            "data": {"sample_count": 117065},
         }
         assert norm.normRule({"author": "x"}) is None
         assert norm.normRule("x") is None

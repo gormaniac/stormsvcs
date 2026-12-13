@@ -228,8 +228,10 @@ function reverse(ip) {
         if $fqdnnode { $nodes.append($fqdnnode) }
     }
     if ($ipnode and $nodes) {
+        // Shodan's reverse DNS is its own (cached) data, not an authoritative lookup, so it never
+        // replaces an existing :dns:rev (SHODAN-05).
         yield $ipnode
-        [ :dns:rev ?= $hostnames.0 ]
+        if (not :dns:rev) { [ :dns:rev ?= $hostnames.0 ] }
     }
 
     return($nodes)

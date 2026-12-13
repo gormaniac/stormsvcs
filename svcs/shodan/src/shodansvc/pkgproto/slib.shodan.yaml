@@ -1,5 +1,5 @@
 name: slib.shodan
-version: 0.18.0
+version: 0.19.0
 guid: 0f6c1d0f1d8a4c3bb7a1e3d5c9b2a864
 
 synapse_version: ">=2.256.0,<3.0.0"
@@ -91,6 +91,11 @@ commands:
       Uses the free InternetDB API when --internetdb is used, or automatically when
       no Shodan API key is available to the current user.
 
+      Minified (--minify) and InternetDB lookups only list port numbers, without a transport, so
+      the transport of each inet:server they make is a guess: the standard UDP ports Shodan crawls
+      over UDP (ex. 53, 123, 161, 500, 1900, 5353) are modeled as udp://, every other port as
+      tcp://. Banners from a full lookup have their own transport, which is used instead.
+
       With --history, Shodan's history of the IP is looked up too, after a plain lookup for its
       current data (the history lags it by about a day). The current host (vulns, tags, ports, ...)
       is modeled from the plain lookup, and only the banners from the history, without their vulns
@@ -147,7 +152,9 @@ commands:
       - - --minify
         - default: false
           action: store_true
-          help: Only retrieve the list of ports and general host information, no banners.
+          help: |
+            Only retrieve the list of ports and general host information, no banners. The ports'
+            transports are guessed (UDP for the standard UDP ports, else TCP).
       - - --internetdb
         - default: false
           action: store_true
@@ -611,6 +618,10 @@ commands:
         inet:fqdn=vertex.link | slib.shodan.dns.lookup --yield
 
         inet:ipv4=8.8.8.8 | slib.shodan.dns.lookup
+
+      A reverse lookup of an IP sets the IP's :dns:rev to the first hostname only when the IP has
+      no :dns:rev yet: Shodan's reverse DNS is its own data, not an authoritative lookup, so it
+      never replaces an existing value.
     cmdargs:
       - - --yield
         - default: false

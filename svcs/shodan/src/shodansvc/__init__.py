@@ -1,6 +1,6 @@
 """The slib.shodan Synapse Service."""
 
-__version__ = "0.18.0"
+__version__ = "0.19.0"
 
 
 from .svc import ShodanSvc

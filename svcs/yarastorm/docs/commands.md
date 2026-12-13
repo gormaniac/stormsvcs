@@ -176,6 +176,7 @@ File-level `<mesg>` values come from `YaraSvc.matchFile()`:
 | `The yarastorm service has no axon_url configured.` | `axon_url` unset |
 | `Invalid sha256: '<valu>'` | not 64 hex characters |
 | `Unable to connect to the Axon within 10 seconds.` | Axon unreachable (`AXON_TIMEOUT`) |
+| `Pulling file:bytes:sha256=<sha256> from the Axon took longer than <n> seconds (fetch_timeout).` | the size check and download took longer than `fetch_timeout` |
 | `The file is <n> bytes, more than the <max> byte max (max_size).` | file larger than `max_size` |
 | `Bytes for file:bytes:sha256=<sha256> are not in the Axon.` | file missing, or zero bytes long |
 | `Unable to read the file from the Axon: <error>` | any other error reading the file |

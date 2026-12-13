@@ -166,6 +166,7 @@ engine user's processes.
 | `pcap:limit` | `100000` | The max number of flows for one capture. Packets for any more flows are dropped (and counted). |
 | `pcap:handshake` | `1024` | The default max characters kept from each side's first text payload, `0` for none. |
 | `pcap:maxsize` | `1073741824` | The max capture size in bytes (1 GiB), `0` for no limit. |
+| `pcap:axon:timeout` | `600` | Seconds a run may take to pull its capture and TLS key logs, together, from the Axon before it fails. |
 | `pcap:maxsize:decompressed` | `4294967296` | The max size, in bytes, a gzip compressed capture may decompress to (4 GiB), `0` for no limit. |
 | `pcap:workers` | `2` | The max number of captures analyzed at once. |
 | `pcap:uploads` | `16` | The max number of captures and key logs streamed to the service at once (without an Axon). |
