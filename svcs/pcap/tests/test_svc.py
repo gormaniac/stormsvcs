@@ -1,5 +1,6 @@
 """Pytests for the slib.pcap service (PcapSvc) and its Telepath API."""
 
+import asyncio
 import gzip
 import hashlib
 import pathlib
@@ -276,6 +277,27 @@ class TestPcapSvc(s_tests.SynTest):
             retns = await collect(prox.flows(sha))
             assert len(retns) == 1 and not retns[0]["status"]
             assert retns[0]["mesg"].startswith(f"Unable to read {sha}")
+
+    async def test_axon_timeout(self):
+        # A hung Axon download fails the run after pcap:axon:timeout.
+        async with self.getTestAxon() as axon:
+            _, sha = await axon.put(g.pcap(g.session()))
+            conf = {"axon:url": axon.getLocalUrl(), "pcap:axon:timeout": 1}
+            async with self.getTestCoreProxSvc(PcapSvc, ssvc_conf=conf) as (_, _, svc):
+                prox = SvcProx(svc)
+
+                async def get(sha256, *args, **kwargs):
+                    await asyncio.sleep(30)
+                    yield b""
+
+                axon.get = get
+                retns = await collect(prox.flows(sha.hex()))
+                assert not retns[0]["status"]
+                assert retns[0]["mesg"] == (
+                    "Downloading the capture and TLS key logs from the Axon took longer than "
+                    "1 seconds (pcap:axon:timeout)."
+                )
+                assert list(pathlib.Path(svc.tmpdir).iterdir()) == []
 
     async def test_axon_file_vanishes(self):
         # A file deleted between the size check and the download.

@@ -88,8 +88,9 @@ function certNode(c) {
         :sha1 = $c.sha1
         :md5 = $c.md5
     ]
-    // Only when the service saved the cert to the Axon (it has one and files are extracted).
-    if $c.stored { [ :file = `sha256:{$c.sha256}` ] }
+    // Always set, from the DER's SHA-256: the file:bytes may name bytes the Axon doesn't hold
+    // (no Axon, or file extraction off), which the model allows. $c.stored says if it does.
+    [ :file = `sha256:{$c.sha256}` ]
     if (not $c.error) {
         [
             :serial ?= $c.serial

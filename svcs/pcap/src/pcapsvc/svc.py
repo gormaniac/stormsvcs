@@ -319,6 +319,15 @@ class PcapSvc(p_rulesvc.RuleMixin, s_cell.Cell):
                 "service's operator can see them."
             ),
         },
+        "pcap:axon:timeout": {
+            "type": "number",
+            "default": 600,
+            "minimum": 1,
+            "description": (
+                "Seconds a run may take to download its capture and TLS key logs from the "
+                "Axon, together, before it fails."
+            ),
+        },
         "pcap:feeds:interval": {
             "type": "number",
             "default": 24,
@@ -1202,9 +1211,18 @@ class PcapSvc(p_rulesvc.RuleMixin, s_cell.Cell):
         os.makedirs(filesdir)
 
         async with self._axon() as axon:
-            path, size, keylog = await self._fetch(
-                axon, tmp, sha256, upload, keylogs, keyloguploads
-            )
+            # pcap:axon:timeout bounds the whole pull, so a hung Axon doesn't hold the run.
+            timeout = self.conf.get("pcap:axon:timeout")
+            try:
+                path, size, keylog = await asyncio.wait_for(
+                    self._fetch(axon, tmp, sha256, upload, keylogs, keyloguploads),
+                    timeout=timeout,
+                )
+            except TimeoutError:
+                raise PcapSvcError(
+                    f"Downloading the capture and TLS key logs from the Axon took longer than "
+                    f"{timeout} seconds (pcap:axon:timeout)."
+                ) from None
 
             # Snort and Suricata only read plain captures, dpkt and tshark read either.
             plain = path
