@@ -890,36 +890,101 @@ class TestCapaStormFixes(s_tests.SynTest):
             msgs = await core.stormlist("slib.capa.info")
             self.stormIsInPrint("custom rules: 0", msgs)
 
-    async def test_rescan_on_tag_change(self):
-        # A file scanned with other tag settings is scanned again without --force.
+    async def test_no_rescan_on_tag_change(self):
+        # Whether a file was already scanned doesn't depend on the tag settings: after a prefix
+        # change (or turning tagging off or on) a rescan needs --force.
         async with capaSvc(self) as (core, svc, axon):
             await putSample(core, axon)
             await core.nodes(SCAN)
             msgs = await core.stormlist(SCAN)
             self.stormIsInPrint("already scanned", msgs)
 
-            await core.nodes("slib.capa.admin.tags --prefix my.capa")
-            msgs = await core.stormlist(SCAN)
-            self.stormNotInPrint("already scanned", msgs)
-            file = (await core.nodes(FILE))[0]
-            assert leafTags(file) == {t.replace("rep.capa", "my.capa") for t in TAGS}
-            msgs = await core.stormlist(SCAN)
-            self.stormIsInPrint("already scanned", msgs)
+            for query in (
+                "slib.capa.admin.tags --prefix my.capa",
+                "slib.capa.admin.tags --disable",
+                "slib.capa.admin.tags --enable",
+            ):
+                await core.nodes(query)
+                msgs = await core.stormlist(SCAN)
+                self.stormIsInPrint("already scanned with these rules and options", msgs)
+                assert leafTags((await core.nodes(FILE))[0]) == TAGS
 
-            # Turning tagging off (and on) is a change too.
-            await core.nodes("slib.capa.admin.tags --disable")
-            msgs = await core.stormlist(SCAN)
-            self.stormNotInPrint("already scanned", msgs)
-            assert not (await core.nodes(FILE))[0].tags
-            msgs = await core.stormlist(SCAN)
-            self.stormIsInPrint("already scanned", msgs)
-
-            await core.nodes("slib.capa.admin.tags --enable")
-            msgs = await core.stormlist(SCAN)
-            self.stormNotInPrint("already scanned", msgs)
+            await core.nodes(SCAN + " --force")
             assert leafTags((await core.nodes(FILE))[0]) == {
                 t.replace("rep.capa", "my.capa") for t in TAGS
             }
+
+    async def test_tags_migrate(self):
+        MIGRATE = "slib.capa.admin.tags.migrate"
+        MY = {t.replace("rep.capa", "my.capa") for t in TAGS}
+        async with capaSvc(self) as (core, svc, axon):
+            await putSample(core, axon)
+            await core.nodes(SCAN)
+            await core.nodes(f"{FILE} [ +#rep.vt.malicious ]")
+
+            msgs = await core.stormlist(MIGRATE)
+            self.stormHasNoWarnErr(msgs)
+            self.stormIsInPrint(f"{MIGRATE}: 1 files already use the current tag settings.", msgs)
+            self.stormIsInPrint(f"{MIGRATE}: There are no tags to move.", msgs)
+
+            await core.nodes("slib.capa.admin.tags --prefix my.capa")
+
+            # A dry run prints the counts and changes nothing.
+            msgs = await core.stormlist(MIGRATE)
+            self.stormHasNoWarnErr(msgs)
+            self.stormIsInPrint(
+                f"{MIGRATE}: Would move the tags of 1 files from rep.capa to my.capa.", msgs
+            )
+            self.stormIsInPrint(f"{MIGRATE}: Found 1 files to move. This was a dry run", msgs)
+            file = (await core.nodes(FILE))[0]
+            assert leafTags(file) == TAGS | {"rep.vt.malicious"}
+            data = await file.getData("slib:capa")
+            assert data["prefix"] == "rep.capa"
+
+            # --apply moves the tags without a rescan, leaving other tags alone.
+            with mock.patch.object(svc, "_runCapa", side_effect=AssertionError("rescanned")):
+                msgs = await core.stormlist(MIGRATE + " --apply")
+            self.stormHasNoWarnErr(msgs)
+            self.stormIsInPrint(
+                f"{MIGRATE}: Moved the tags of 1 files from rep.capa to my.capa.", msgs
+            )
+            file = (await core.nodes(FILE))[0]
+            assert leafTags(file) == MY | {"rep.vt.malicious"}
+            assert "rep.capa" not in file.tags
+            data = await file.getData("slib:capa")
+            assert data["prefix"] == "my.capa" and set(data["tags"]) == MY
+            assert len(await core.nodes(f"{FILE} <(matches)- meta:rule")) == 4
+
+            # Running it again finds nothing to move, and the file is still already scanned.
+            msgs = await core.stormlist(MIGRATE + " --apply")
+            self.stormIsInPrint(f"{MIGRATE}: Moved the tags of 0 files.", msgs)
+            self.stormNotInPrint("from rep.capa", msgs)
+            assert leafTags((await core.nodes(FILE))[0]) == MY | {"rep.vt.malicious"}
+            msgs = await core.stormlist(SCAN)
+            self.stormIsInPrint("already scanned", msgs)
+
+            # Disabling tagging: migrating removes the tags.
+            await core.nodes("slib.capa.admin.tags --disable")
+            msgs = await core.stormlist(MIGRATE + " --apply")
+            self.stormIsInPrint("from my.capa to (tagging disabled).", msgs)
+            assert set((await core.nodes(FILE))[0].tags) == {"rep", "rep.vt", "rep.vt.malicious"}
+
+            # A file scanned with tagging disabled can't be tagged without a rescan.
+            await core.nodes("slib.capa.admin.tags --enable")
+            msgs = await core.stormlist(MIGRATE)
+            self.stormIsInPrint(f"{MIGRATE}: Skipped 1 files scanned with tagging disabled", msgs)
+            self.stormIsInPrint(f"{MIGRATE}: There are no tags to move.", msgs)
+
+    async def test_tags_migrate_perms(self):
+        async with capaSvc(self) as (core, svc, axon):
+            user = await core.auth.addUser("visi")
+            await user.addRule((True, USER_PERM))
+            opts = {"user": user.iden}
+            msgs = await core.stormlist("slib.capa.admin.tags.migrate", opts=opts)
+            self.stormIsInErr("slib.capa.admin", msgs)
+            await user.addRule((True, ADMIN_PERM))
+            msgs = await core.stormlist("slib.capa.admin.tags.migrate", opts=opts)
+            self.stormHasNoWarnErr(msgs)
 
     async def test_tags_prefix_invalid(self):
         async with capaSvc(self) as (core, svc, axon):

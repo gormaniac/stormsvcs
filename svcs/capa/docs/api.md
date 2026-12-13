@@ -23,7 +23,7 @@ for $rule in $capa.scan($node, fmt=sc64) { $lib.print($rule.props.name) }
 | `customNodes()` | emits nodes | The view's custom rule nodes: `meta:rule:type^=capa.custom. +:text`. |
 | `customInfo()` | dict or `null` | Sends the view's custom rules to the service's [`custom()`](#custom) and returns its result. Warns about every skipped rule. `null` if there are none or the call failed. |
 | `customKey()` | str or `false` | The key of the view's custom rules, `false` if there are none to use. |
-| `scanned(file, rinfo=(null), custom=(false), fmt=auto, osname=auto)` | bool | Whether a `file:bytes` was already scanned with these rules (`rinfo`, looked up if `null`), this custom key (`false` for none), options, and the current tag prefix. |
+| `scanned(file, rinfo=(null), custom=(false), fmt=auto, osname=auto)` | bool | Whether a `file:bytes` was already scanned with these rules (`rinfo`, looked up if `null`), this custom key (`false` for none), and options (not the tag settings, see `slib.capa.admin.tags.migrate`). |
 | `scan(file, fmt=auto, osname=auto, force=(false), rinfo=(null), custom=(null))` | emits nodes | Scan a `file:bytes` and model the results. Emits the matched `meta:rule` nodes. |
 
 `scan()`'s `custom` argument is the key of the custom rules to use (from `customKey()`),

@@ -309,4 +309,4 @@ matches (`no address`) are left out of `addrs` but still counted in `count`.
 | MBC techniques | Guid ctors on `:ext:id` + `:reporter:name`. `:name` is only set when missing. |
 | Contacts | Guid ctors on the normalized author. |
 | Tag docs | Skipped when `<prefix>:<sync key>` is unchanged. |
-| Scans | Skipped when the file's node data matches the current rules SHA256, custom key, options and prefix. A scan replaces the previous scan's edges and tags, so results never accumulate. |
+| Scans | Skipped when the file's node data matches the current rules SHA256, custom key and options (not the tag settings: `slib.capa.admin.tags.migrate` moves the tags to a new prefix without a rescan). A scan replaces the previous scan's edges and tags, so results never accumulate. |

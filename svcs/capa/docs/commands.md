@@ -10,6 +10,7 @@ The `slib.capa` Storm package has five commands. They are defined in
 | [`slib.capa.info`](#slibcapainfo) | `slib.capa.user` | Print the versions of capa and its rules, counts, tag settings, import state and custom rules. |
 | [`slib.capa.admin.sync`](#slibcapaadminsync) | `slib.capa.admin` | Import the rules and the tag docs (runs automatically when the package loads). |
 | [`slib.capa.admin.tags`](#slibcapaadmintags) | `slib.capa.admin` | Change the tag prefix or turn tagging on or off. |
+| [`slib.capa.admin.tags.migrate`](#slibcapaadmintagsmigrate) | `slib.capa.admin` | Move the capa tags of scanned files to the current tag settings without rescanning. |
 | [`slib.capa.admin.contacts.migrate`](#slibcapaadmincontactsmigrate) | `slib.capa.admin` | Merge the `@handle` author contacts made before 0.5.0 into `:user` contacts. |
 
 Errors from the service are reported as warnings (`slib.capa: <what> failed: <mesg>`), not
@@ -59,7 +60,7 @@ Then for each file:
    shows it was scanned with the same official rules (by SHA256), the same custom rules key
    (or none), the same `--format` and `--os`, and the current tag prefix (or with tagging off
    both times). Skipped files print
-   `slib.capa: Skipping <sha256>, it was already scanned with these rules and tag settings (see --force).`
+   `slib.capa: Skipping <sha256>, it was already scanned with these rules and options (see --force).`
 2. **Scan**: calls the service's `scan(sha256, fmt, osname, custom)`. A failure warns
    `slib.capa: Scanning <sha256> failed: <mesg>` (see the [error list](api.md#scan)).
 3. **Model** the results (see [Scan results](model.md#scan-results)):
@@ -227,17 +228,55 @@ slib.capa tags: enabled=true prefix=rep.capa
 - Setting a prefix imports the tag docs under the new prefix right away.
 - The settings are printed after any of these.
 
-Files keep their old tags until they're scanned again. After a prefix change (or turning
-tagging on or off) the next scan of a file isn't skipped: it removes the tags the previous
-scan applied (whatever the prefix was) and applies the new ones. The `syn:tag` nodes under the
-old prefix are left in place.
+The settings only apply to new scans. Files keep their old tags, and whether a file was
+already scanned doesn't depend on the tag settings, so `slib.capa.scan` still skips it (a
+rescan needs `--force`). To move the tags of the files already scanned without rescanning
+them, run [`slib.capa.admin.tags.migrate`](#slibcapaadmintagsmigrate). The `syn:tag` nodes
+under the old prefix are left in place.
 
 ```text
 slib.capa.admin.tags --prefix my.capa
-file:bytes#rep.capa | slib.capa.scan
+slib.capa.admin.tags.migrate --apply
 
 slib.capa.admin.tags --disable
 ```
+
+### slib.capa.admin.tags.migrate
+
+Move the tags slib.capa applied to the files in the current view to the current tag settings,
+without rescanning them.
+
+```text
+slib.capa.admin.tags.migrate [--apply]
+```
+
+| Option | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `--apply` | flag | `false` | Move the tags. Without it, it's a dry run that changes nothing. |
+
+It looks at every file `-(seen)>` by the slib.capa `meta:source`. Each one's `slib:capa` node
+data records the prefix (`null` with tagging disabled) and the tags its last scan applied. For
+a file scanned under another prefix than the current one:
+
+- the tags its last scan applied are removed, and their parent tags if no other tags are left
+  below them (like a rescan, other tags are left alone, even under a shared prefix),
+- the same tags under the current prefix are applied (none if tagging is disabled now),
+- its node data's `prefix` and `tags` are updated, so running it again finds nothing to move.
+
+A file scanned with tagging disabled (or by slib.capa older than 0.1.4) has no recorded tags to
+move. Unless it matched no rules with a namespace, it's skipped and counted as needing
+`slib.capa.scan --force`.
+
+```text
+slib.capa.admin.tags.migrate: Would move the tags of 12 files from rep.capa to my.capa.
+slib.capa.admin.tags.migrate: 3 files already use the current tag settings.
+slib.capa.admin.tags.migrate: Found 12 files to move. This was a dry run, rerun with --apply to move their tags.
+```
+
+With `--apply` the lines say `Moved` and it ends with
+`slib.capa.admin.tags.migrate: Moved the tags of <n> files.` Files skipped for a rescan print
+`Skipped <n> files scanned with tagging disabled, they need a rescan (slib.capa.scan --force) to be tagged.`
+With nothing to move, a dry run ends with `There are no tags to move.`
 
 ### slib.capa.admin.contacts.migrate
 

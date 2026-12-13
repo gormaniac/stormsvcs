@@ -269,6 +269,49 @@ function clearTags(file) {
     }
 }
 
+// The scanned file:bytes nodes (-(seen)> by the slib.capa meta:source) in the view.
+function scannedFiles() {
+    meta:source=$sourceGuid -(seen)> file:bytes
+    emit $node
+}
+
+// The tags an earlier scan of a file applied (see results), moved to a new prefix (null for
+// none, if tagging is disabled). Returns null if they can't be moved without a rescan (the
+// scan was made with tagging disabled, so its namespaces weren't saved as tags), or the list
+// of the new tags.
+function movedTags(data, prefix) {
+    if ($data.prefix = null) {
+        if $data.tags { return() }
+        if ($prefix = null) { return(([])) }
+        // Only a scan that matched no tagged rules can be moved without one.
+        for $m in $data.matches { if $m.namespace { return() } }
+        return(([]))
+    }
+    $tags = ([])
+    if ($prefix = null) { return($tags) }
+    $start = `{$data.prefix}.`
+    for $tag in $data.tags {
+        if (not $tag.startswith($start)) { continue }
+        $rest = $tag.slice($start.size())
+        $new = $lib.cast(syn:tag, `{$prefix}.{$rest}`)
+        if (not $tags.has($new)) { $tags.append($new) }
+    }
+    return($tags)
+}
+
+// Move the tags an earlier scan of a file applied to a new prefix (null for none), without
+// scanning it again: the old tags are removed (see clearTags), the new ones applied, and the
+// file's "slib:capa" node data records the new prefix and tags. tags is from movedTags().
+function moveTags(file, prefix, tags) {
+    $data = $file.data.get("slib:capa")
+    $clearTags($file)
+    for $tag in $tags { $addTag($file, $tag) }
+    $data.prefix = $prefix
+    $data.tags = $tags
+    $setData($file, "slib:capa", $data)
+    return($file)
+}
+
 // Model capa's results (see CapaSvc.scan) for a file:bytes. Returns the matched meta:rule nodes.
 //
 // Every matched rule -(matches)> the file, the file is tagged with each rule's namespace

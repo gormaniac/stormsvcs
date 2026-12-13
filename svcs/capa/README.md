@@ -22,6 +22,7 @@ The service pulls the files from the Axon itself, by `:sha256`, so they're never
 | `slib.capa.info` | `slib.capa.user` | Print the versions of capa and its rules, and the import and tag settings. |
 | `slib.capa.admin.sync` | `slib.capa.admin` | Import the rules and the tag docs (runs automatically when the package loads). |
 | `slib.capa.admin.tags` | `slib.capa.admin` | Change the tag prefix (`rep.capa`) or turn tagging on/off. |
+| `slib.capa.admin.tags.migrate` | `slib.capa.admin` | Move the capa tags of scanned files to the current tag prefix without rescanning (dry run without `--apply`). |
 | `slib.capa.admin.contacts.migrate` | `slib.capa.admin` | Migrate the `@handle` `:name` author contacts made before 0.5.0 to `:user` (dry run without `--apply`). |
 
 ```
@@ -47,7 +48,7 @@ ou:technique:ext:id=B0001 +:reporter:name=mbc <(refs)- meta:rule -(matches)> fil
 ```
 
 A file is skipped if it was already scanned with the same capa rules, custom rules, `--format`, `--os`,
-and tag settings. Use `--force` to scan it again anyway.
+even if the tag settings changed since (see [Tags](#tags)). Use `--force` to scan it again anyway.
 
 Supported formats are `auto` (the default, capa detects PE, .NET, and ELF files), `pe`, `dotnet`, `elf`,
 `sc32`, and `sc64`. Formats that describe another file aren't supported: sandbox reports (CAPE, DRAKVUF,
@@ -150,18 +151,26 @@ tag. The tag docs are imported with the rules, and again whenever the tag prefix
 
 `slib.capa.admin.tags --prefix` normalizes the prefix the way Synapse normalizes a tag (ex. `REP.Capa`
 becomes `rep.capa`). A prefix that isn't a valid tag name (ex. `""` or `my..capa`), or `--enable` with
-`--disable`, is warned about and nothing is changed. After a prefix change (or turning tagging on or off), files keep their old tags until they're
-scanned again. The next scan of a file isn't skipped, it removes the tags under the old prefix and
-applies the new ones. To move every file that has capa tags now:
+`--disable`, is warned about and nothing is changed. The tag settings only apply to new scans: files
+keep their old tags, and whether a file was already scanned doesn't depend on the tag settings, so
+`slib.capa.scan` still skips it (a rescan needs `--force`). To move the tags of the files already
+scanned in the current view to the new settings without rescanning them, use
+`slib.capa.admin.tags.migrate`, a dry run that prints how many files it would move, then
+`--apply`:
 
 ```
 slib.capa.admin.tags --prefix my.capa
-file:bytes#rep.capa | slib.capa.scan
+slib.capa.admin.tags.migrate
+slib.capa.admin.tags.migrate --apply
 ```
 
+It removes the tags each file's last scan applied (saved in its `slib:capa` node data) and applies the
+same tags under the current prefix (none if tagging is disabled), leaving other tags alone. Running it
+again finds nothing to move. A file scanned with tagging disabled (or by slib.capa older than 0.1.4,
+which didn't record its tags) has no tags to move, it needs `slib.capa.scan --force`.
+
 The `syn:tag` nodes under the old prefix (with their capa docs) are left in place, delete them once no
-node has them anymore if they aren't wanted. Files scanned by slib.capa older than 0.1.4 didn't record
-their tag prefix, so their next scan isn't skipped either.
+node has them anymore if they aren't wanted.
 
 ### Results
 
